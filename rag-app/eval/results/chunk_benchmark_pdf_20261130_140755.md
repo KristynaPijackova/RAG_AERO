@@ -1,0 +1,31 @@
+## Benchmark chunkingu (PDF, BM25, top 3; rozpočet 1200 tokenů)
+
+| Konfigurace | Úseků | Ø tokenů | Useknuté věty | Zdroj@k | MRR | Fakta | Úplné odpovědi | Ø tokenů kontextu | Fakta @rozpočet | Úplné @rozpočet |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fixed-2000 | 15 | 576 | 7% | 100% | 0.95 | 99% | **97%** | 1868 | 84% | 81% |
+| fixed-1000 | 25 | 374 | 16% | 100% | 0.95 | 94% | **90%** (-6 b.) | 1229 | 91% | 87% |
+| tokens-512 | 24 | 407 | 25% | 100% | 0.94 | 96% | **94%** (-3 b.) | 1325 | 94% | 90% |
+| sentences-1200 | 22 | 410 | 5% | 100% | 0.95 | 98% | **94%** (-3 b.) | 1383 | 94% | 87% |
+| recursive-1200 | 22 | 413 | 18% | 100% | 0.95 | 98% | **94%** (-3 b.) | 1402 | 95% | 90% |
+| headings-1500 | 20 | 456 | 15% | 100% | 0.95 | 97% | **94%** (-3 b.) | 1677 | 88% | 84% |
+| structure-1500 | 51 | 183 | 2% | 100% | 0.95 | 95% | **94%** (-3 b.) | 668 | 100% | 100% |
+| structure-1500-bez-kontextu | 51 | 183 | 2% | 100% | 0.95 | 92% | **90%** (-6 b.) | 673 | 97% | 97% |
+| structure_parent-600 | 60 | 164 | 5% | 100% | 0.95 | 98% | **97%** (+0 b.) | 637 | 100% | 100% |
+| hierarchical-600 | 111 | 173 | 4% | 97% | 0.92 | 89% | **87%** (-10 b.) | 519 | 100% | 100% |
+
+Top 5: fixed-2000 100%, fixed-1000 94%, tokens-512 97%, sentences-1200 97%, recursive-1200 97%, headings-1500 97%, structure-1500 97%, structure-1500-bez-kontextu 97%, structure_parent-600 97%, hierarchical-600 97%
+
+### Podíl nalezených faktů podle typu otázky (top 3)
+
+| Konfigurace | fakt | postup | tabulka | výjimka | záměna |
+|---|---|---|---|---|---|
+| fixed-2000 | 100% | 91% | 100% | 100% | 100% |
+| fixed-1000 | 100% | 78% | 100% | 78% | 100% |
+| tokens-512 | 100% | 91% | 100% | 78% | 100% |
+| sentences-1200 | 100% | 85% | 100% | 100% | 100% |
+| recursive-1200 | 100% | 85% | 100% | 100% | 100% |
+| headings-1500 | 100% | 91% | 93% | 100% | 100% |
+| structure-1500 | 100% | 100% | 86% | 78% | 100% |
+| structure-1500-bez-kontextu | 94% | 100% | 86% | 78% | 100% |
+| structure_parent-600 | 100% | 100% | 100% | 78% | 100% |
+| hierarchical-600 | 86% | 100% | 100% | 78% | 75% |

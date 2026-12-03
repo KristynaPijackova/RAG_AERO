@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Náhled AI Search – RAG hackathon</title>
+<style>
+  /* Náhled indexu: nahoře výběr indexu a schéma, pod tím prohlížeč uložených záznamů. */
+  :root {
+    --bg: #f6f7f9; --surface: #ffffff; --ink: #1d2330; --muted: #5b6474; --line: #e0e4ea;
+    --blue: #0b6bcb; --blue-soft: #e8f1fb; --orange: #a8520c; --orange-soft: #fbeadb;
+    --green: #2e7d4f; --green-soft: #e3f3e9; --error: #b3261e; --code: #f0f3f7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171c; --surface: #1c2027; --ink: #e7e9ee; --muted: #a0aab9; --line: #2c323c;
+      --blue: #5aa2ef; --blue-soft: #1f2e40; --orange: #f2a45e; --orange-soft: #3a2a1a;
+      --green: #7fd0a0; --green-soft: #183326; --error: #ff8a80; --code: #161a20; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.55 "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--ink); }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 24px 16px 64px; display: flex; flex-direction: column; gap: 20px; }
+  h1, h2, h3 { margin: 0; line-height: 1.2; }
+  h1 { font-size: 26px; }
+  h2 { font-size: 16px; }
+  p { margin: 0; }
+  a { color: var(--blue); }
+  .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--orange); }
+  .lead { color: var(--muted); max-width: 80ch; }
+  .topline { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: baseline; }
+  .links { display: flex; gap: 16px; }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { font: inherit; font-size: 14px; border: 1.5px solid var(--line); background: var(--surface); color: var(--ink); padding: 6px 12px; border-radius: 10px; cursor: pointer; text-align: left; }
+  .chip small { display: block; color: var(--muted); font-size: 12px; }
+  .chip[aria-pressed="true"] { border-color: var(--blue); background: var(--blue-soft); }
+  .chip[aria-pressed="true"] b { color: var(--blue); }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  .stats { display: flex; flex-wrap: wrap; gap: 24px; }
+  .stat b { display: block; font-size: 24px; color: var(--blue); line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .stat span { font-size: 13px; color: var(--muted); }
+  .tbl { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  tr:last-child td { border-bottom: none; }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); background: var(--code); }
+  td code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  .attr { display: inline-block; font-size: 12px; padding: 0 7px; border-radius: 999px; background: var(--blue-soft); color: var(--blue); margin: 0 4px 4px 0; }
+  .attr.off { background: var(--code); color: var(--muted); }
+  .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+  .box { background: var(--code); border-radius: 10px; padding: 12px 14px; font-size: 14px; display: flex; flex-direction: column; gap: 4px; }
+  .box h3 { font-size: 14px; }
+  .note { font-size: 13.5px; color: var(--muted); }
+  .note.err { color: var(--error); }
+  pre { margin: 0; background: var(--code); border: 1px solid var(--line); border-radius: 10px; padding: 12px; overflow: auto; max-height: 420px; font: 12.5px/1.5 ui-monospace, Consolas, monospace; white-space: pre; }
+  details summary { cursor: pointer; font-size: 13.5px; color: var(--blue); font-weight: 700; }
+  details[open] summary { margin-bottom: 8px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+  select, input[type=search] { font: inherit; font-size: 14px; color: var(--ink); background: var(--bg); border: 1.5px solid var(--line); border-radius: 8px; padding: 6px 8px; min-width: 0; max-width: 100%; }
+  input[type=search] { width: 260px; }
+  .btn { font: inherit; font-weight: 700; font-size: 14px; border-radius: 9px; padding: 7px 14px; cursor: pointer; border: 1.5px solid var(--blue); background: var(--blue); color: #fff; }
+  .btn.ghost { background: transparent; color: var(--blue); }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .docs { display: flex; flex-direction: column; gap: 10px; }
+  .doc { border: 1.5px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .doc .meta { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--muted); }
+  .doc .meta b { color: var(--ink); font-weight: 600; }
+  .doc .title { font-weight: 700; }
+  .doc .content { font-size: 14px; color: var(--muted); white-space: pre-wrap; }
+  .pager { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="topline">
+      <p class="eyebrow">Azure AI Search · jen čtení</p>
+      <div class="links"><a href="/">Chatbot</a><a href="/trenink">Trénink otázek</a><a href="/chunking">Porovnat chunking</a></div>
+    </div>
+    <h1>Co je v AI Search</h1>
+    <p class="lead">Schéma indexu a záznamy přesně tak, jak je vrací Azure AI Search. Každý záznam je jeden úsek (chunk) dokumentu. Z těchto úseků vybírá vyhledávání podklady pro model.</p>
+  </header>
+
+  <section class="panel" aria-labelledby="idx-h">
+    <h2 id="idx-h">Index</h2>
+    <div class="chips" id="indexes"></div>
+  </section>
+
+  <section class="panel" aria-labelledby="sch-h">
+    <h2 id="sch-h">Schéma a statistiky</h2>
+    <div id="schema"><p class="note">Načítám…</p></div>
+  </section>
+
+  <section class="panel" aria-labelledby="doc-h">
+    <h2 id="doc-h">Uložené záznamy</h2>
+    <div class="filters">
+      <label class="field" for="fSource">Dokument (source)<select id="fSource"><option value="">Všechny</option></select></label>
+      <label class="field" for="fType">Typ (doc_type)<select id="fType"><option value="">Všechny</option></select></label>
+      <label class="field" for="fText">Hledat text (fulltext)<input type="search" id="fText" placeholder="např. Darcy"></label>
+      <button class="btn" id="fGo" type="button">Zobrazit</button>
+    </div>
+    <p class="note" id="docInfo"></p>
+    <div class="docs" id="docs"></div>
+    <div class="pager"><button class="btn ghost" id="prev" type="button">← Předchozí</button><button class="btn ghost" id="next" type="button">Další →</button><span class="note" id="pageInfo"></span></div>
+    <details><summary>Dotaz poslaný do AI Search (JSON)</summary><pre id="reqJson"></pre></details>
+  </section>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+const PAGE = 20;
+const ATTR_HELP = {
+  key: "jednoznačné ID záznamu", searchable: "prohledává se (fulltext nebo vektor)", filterable: "lze filtrovat",
+  sortable: "lze řadit", facetable: "lze počítat výskyty hodnot", retrievable: "vrací se ve výsledku", stored: "uloženo"
+};
+let current = null, skip = 0, total = 0;
+
+async function getJson(url) {
+  const r = await fetch(url);
+  if (!r.ok) { let m = "HTTP " + r.status; try { m = (await r.json()).detail || m; } catch {} throw new Error(m); }
+  return r.json();
+}
+function fmtBytes(b) { return b > 1e6 ? (b / 1e6).toFixed(1) + " MB" : (b / 1e3).toFixed(1) + " kB"; }
+
+async function loadIndexes() {
+  const list = await getJson("/api/nahled/indexes");
+  const params = new URLSearchParams(location.search);
+  current = list.some(i => i.name === params.get("index")) ? params.get("index") : list[0].name;
+  const box = $("indexes"); box.textContent = "";
+  list.forEach(i => {
+    const b = el("button", "chip"); b.type = "button"; b.setAttribute("aria-pressed", String(i.name === current));
+    b.append(el("b", null, i.name), el("small", null, i.description));
+    b.onclick = () => { current = i.name; history.replaceState(null, "", "?index=" + encodeURIComponent(i.name)); loadIndexes(); };
+    box.append(b);
+  });
+  skip = 0; $("fSource").value = ""; $("fType").value = ""; $("fText").value = "";
+  loadSchema(); loadDocs(true);
+}
+
+async function loadSchema() {
+  const box = $("schema"); box.textContent = ""; box.append(el("p", "note", "Načítám…"));
+  try {
+    const s = await getJson("/api/nahled/" + encodeURIComponent(current) + "/schema");
+    box.textContent = "";
+    if (!s.exists) { box.append(el("p", "note", "Index zatím neexistuje. U cvičiště vznikne při prvním dotazu na stránce Trénink.")); return; }
+    const stats = el("div", "stats");
+    [[s.stats.chunks, "záznamů (úseků)"], [fmtBytes(s.stats.storage_bytes), "úložiště"], [s.fields.length, "polí"]].forEach(([v, l]) => {
+      const d = el("div", "stat"); d.append(el("b", null, String(v)), el("span", null, l)); stats.append(d);
+    });
+    box.append(stats);
+    const tbl = el("div", "tbl"); const t = el("table");
+    const head = el("tr"); ["Pole", "Typ", "Atributy", "Analyzér / vektor"].forEach(h => head.append(el("th", null, h))); t.append(head);
+    s.fields.forEach(f => {
+      const tr = el("tr");
+      const n = el("td"); n.append(el("code", null, f.name)); tr.append(n);
+      tr.append(el("td", "mono", f.type));
+      const a = el("td");
+      f.attributes.forEach(x => { const s2 = el("span", "attr", x); s2.title = ATTR_HELP[x] || ""; a.append(s2); });
+      if (!f.attributes.includes("retrievable")) { const s2 = el("span", "attr off", "nevrací se"); s2.title = "pole se ve výsledcích neukazuje"; a.append(s2); }
+      tr.append(a);
+      tr.append(el("td", "mono", f.dimensions ? f.dimensions + " dimenzí · " + (f.vector_profile || "") : (f.analyzer || (f.attributes.includes("searchable") ? "standard.lucene (výchozí)" : "–"))));
+      t.append(tr);
+    });
+    tbl.append(t); box.append(tbl);
+    const two = el("div", "two");
+    const v = el("div", "box"); v.append(el("h3", null, "Vektorové hledání"));
+    (s.vector.algorithms || []).forEach(a => v.append(el("p", "mono", a.name + ": " + a.kind + " " + JSON.stringify(a.hnswParameters || a.exhaustiveKnnParameters || {}))));
+    v.append(el("p", "note", "Vektory se ve výsledcích nevracejí (pole není retrievable), proto je v záznamech níže neuvidíte."));
+    const sm = el("div", "box"); sm.append(el("h3", null, "Semantic ranker"));
+    (s.semantic || []).forEach(c => {
+      const pf = c.prioritizedFields || {};
+      sm.append(el("p", "mono", c.name + ": titulek=" + (pf.titleField?.fieldName || "–") + ", obsah=" + (pf.prioritizedContentFields || []).map(x => x.fieldName).join(", ")));
+    });
+    if (!(s.semantic || []).length) sm.append(el("p", "note", "Bez sémantické konfigurace."));
+    two.append(v, sm); box.append(two);
+    const d = document.createElement("details"); d.append(el("summary", null, "Celá definice indexu (JSON)"), el("pre", null, JSON.stringify(s.raw, null, 2)));
+    box.append(d);
+  } catch (e) { box.textContent = ""; box.append(el("p", "note err", "Schéma se nepodařilo načíst: " + e.message)); }
+}
+
+function fillSelect(sel, items, keep) {
+  const val = keep ? sel.value : "";
+  sel.textContent = ""; sel.append(new Option("Všechny", ""));
+  items.forEach(i => sel.append(new Option(i.value + " (" + i.count + ")", i.value)));
+  sel.value = items.some(i => i.value === val) ? val : "";
+}
+
+async function loadDocs(resetFilters) {
+  const q = new URLSearchParams({ top: PAGE, skip });
+  if (!resetFilters) {
+    if ($("fSource").value) q.set("source", $("fSource").value);
+    if ($("fType").value) q.set("doc_type", $("fType").value);
+    if ($("fText").value.trim()) q.set("text", $("fText").value.trim());
+  }
+  const docs = $("docs"); docs.textContent = ""; $("docInfo").textContent = "Načítám…";
+  try {
+    const r = await getJson("/api/nahled/" + encodeURIComponent(current) + "/documents?" + q);
+    total = r.count || 0;
+    if (resetFilters || !$("fSource").value) fillSelect($("fSource"), r.sources, !resetFilters);
+    if (resetFilters || !$("fType").value) fillSelect($("fType"), r.doc_types, !resetFilters);
+    $("docInfo").textContent = total + " záznamů odpovídá. Každý je jeden úsek dokumentu tak, jak ho vrací AI Search.";
+    $("reqJson").textContent = "POST /indexes('" + current + "')/docs/search\n" + JSON.stringify(r.request, null, 2);
+    if (!r.documents.length) docs.append(el("p", "note", "Nic tu není."));
+    r.documents.forEach(d => {
+      const box = el("div", "doc");
+      const meta = el("div", "meta");
+      [["id", d.id], ["source", d.source], ["page", d.page], ["chunk", d.chunk], ["doc_type", d.doc_type], ["date", d.date], ["@search.score", d["@search.score"]]]
+        .filter(([, v]) => v != null && v !== "").forEach(([k, v]) => { const s = el("span"); s.append(document.createTextNode(k + ": "), el("b", null, String(v))); meta.append(s); });
+      box.append(meta);
+      if (d.title) box.append(el("div", "title", d.title));
+      box.append(el("div", "content", d.content || ""));
+      const det = document.createElement("details"); det.append(el("summary", null, "Záznam jako JSON"), el("pre", null, JSON.stringify(d, null, 2)));
+      box.append(det); docs.append(box);
+    });
+    $("pageInfo").textContent = total ? (skip + 1) + "–" + Math.min(skip + PAGE, total) + " z " + total : "";
+    $("prev").disabled = skip === 0; $("next").disabled = skip + PAGE >= total;
+  } catch (e) { $("docInfo").textContent = ""; docs.append(el("p", "note err", "Záznamy se nepodařilo načíst: " + e.message)); }
+}
+
+$("fGo").onclick = () => { skip = 0; loadDocs(false); };
+$("fText").addEventListener("keydown", e => { if (e.key === "Enter") { skip = 0; loadDocs(false); } });
+$("fSource").onchange = $("fType").onchange = () => { skip = 0; loadDocs(false); };
+$("prev").onclick = () => { skip = Math.max(0, skip - PAGE); loadDocs(false); };
+$("next").onclick = () => { skip += PAGE; loadDocs(false); };
+loadIndexes().catch(e => $("schema").replaceChildren(el("p", "note err", "Nepodařilo se načíst indexy: " + e.message)));
+</script>
+</body>
+</html>

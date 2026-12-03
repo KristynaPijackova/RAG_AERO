@@ -1,0 +1,189 @@
+"""
+Historie konverzací: Azure Cosmos DB for NoSQL (serverless), bez nastavení jen v paměti aplikace.
+
+Uživatel: aplikace má jedno společné přihlášení, proto prohlížeč posílá náhodné ID (hlavička X-Client-Id,
+uložené v localStorage). Každý tak vidí jen svou historii. Není to zabezpečení proti útoku – pro skutečné
+oddělení uživatelů zapněte přihlášení přes Entra ID (Easy Auth) a jako userId použijte jeho identitu.
+
+Kontejner `conversations`, partition key /userId, dva typy záznamů:
+  conv  – souhrn pro seznam:  {id: <convId>, userId, type: "conv", title, created, updated, turns}
+  turn  – jedna otázka:       {id: <convId>-0001, userId, type: "turn", convId, turn, ts, question, answer,
+                               mode, citations, check, settings, rating}
+Záznamy se mažou samy po RAG_HISTORY_TTL_DAYS (TTL kontejneru nastavuje infra/modules/cosmos.bicep).
+
+📖 Python SDK: https://learn.microsoft.com/azure/cosmos-db/nosql/quickstart-python
+📖 Entra ID místo klíčů: https://learn.microsoft.com/azure/cosmos-db/how-to-setup-rbac
+"""
+from __future__ import annotations
+
+import logging
+import re
+import threading
+from datetime import datetime, timezone
+
+from . import config as cfg
+
+log = logging.getLogger("rag")
+
+CLIENT_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+CONV_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+MAX_TEXT = 4000            # celý text úryvku v citaci (pro náhled se zvýrazněním) – oříznutý kvůli velikosti záznamu
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# =============================================================================
+# Úložiště
+# =============================================================================
+
+class MemoryStore:
+    """Historie v paměti procesu (lokální vývoj, testy, prostředí bez Cosmos DB). Po restartu zmizí."""
+    kind = "memory"
+
+    def __init__(self):
+        self._docs: dict[tuple[str, str], dict] = {}
+        self._lock = threading.Lock()
+
+    def get(self, user: str, doc_id: str) -> dict | None:
+        d = self._docs.get((user, doc_id))
+        return dict(d) if d else None
+
+    def upsert(self, doc: dict) -> None:
+        with self._lock:
+            self._docs[(doc["userId"], doc["id"])] = dict(doc)
+
+    def conversations(self, user: str, limit: int) -> list[dict]:
+        out = [d for (u, _), d in self._docs.items() if u == user and d.get("type") == "conv"]
+        return sorted(out, key=lambda d: d["updated"], reverse=True)[:limit]
+
+    def turns(self, user: str, conv_id: str) -> list[dict]:
+        out = [d for (u, _), d in self._docs.items() if u == user and d.get("type") == "turn" and d.get("convId") == conv_id]
+        return sorted(out, key=lambda d: d["turn"])
+
+    def delete(self, user: str, doc_id: str) -> None:
+        with self._lock:
+            self._docs.pop((user, doc_id), None)
+
+
+class CosmosStore:
+    """Cosmos DB přes SDK azure-cosmos a managed identitu aplikace (DefaultAzureCredential, žádné klíče)."""
+    kind = "cosmos"
+
+    def __init__(self, endpoint: str):
+        from azure.cosmos import CosmosClient
+        from azure.identity import DefaultAzureCredential
+        client = CosmosClient(endpoint, credential=DefaultAzureCredential())
+        self._c = client.get_database_client(cfg.COSMOS_DATABASE).get_container_client(cfg.COSMOS_CONTAINER)
+
+    def get(self, user: str, doc_id: str) -> dict | None:
+        from azure.cosmos import exceptions
+        try:
+            return self._c.read_item(item=doc_id, partition_key=user)
+        except exceptions.CosmosResourceNotFoundError:
+            return None
+
+    def upsert(self, doc: dict) -> None:
+        self._c.upsert_item(doc)
+
+    def conversations(self, user: str, limit: int) -> list[dict]:
+        q = ("SELECT TOP @n c.id, c.title, c.created, c.updated, c.turns FROM c "
+             "WHERE c.type = 'conv' ORDER BY c.updated DESC")
+        return list(self._c.query_items(q, parameters=[{"name": "@n", "value": limit}], partition_key=user))
+
+    def turns(self, user: str, conv_id: str) -> list[dict]:
+        q = "SELECT * FROM c WHERE c.type = 'turn' AND c.convId = @id ORDER BY c.turn"
+        return list(self._c.query_items(q, parameters=[{"name": "@id", "value": conv_id}], partition_key=user))
+
+    def delete(self, user: str, doc_id: str) -> None:
+        from azure.cosmos import exceptions
+        try:
+            self._c.delete_item(item=doc_id, partition_key=user)
+        except exceptions.CosmosResourceNotFoundError:
+            pass
+
+
+_store = None
+_store_lock = threading.Lock()
+
+
+def store():
+    """Úložiště podle konfigurace: AZURE_COSMOS_ENDPOINT → Cosmos DB, jinak paměť."""
+    global _store
+    with _store_lock:
+        if _store is None:
+            if cfg.COSMOS_ENDPOINT:
+                try:
+                    _store = CosmosStore(cfg.COSMOS_ENDPOINT)
+                    log.info("Historie konverzací: Cosmos DB %s", cfg.COSMOS_ENDPOINT)
+                except Exception as e:                     # chybějící SDK / špatný endpoint → aplikace běží dál
+                    log.warning("Cosmos DB nedostupná (%s), historie jen v paměti", e)
+                    _store = MemoryStore()
+            else:
+                _store = MemoryStore()
+        return _store
+
+
+def backend() -> str:
+    return store().kind
+
+
+# =============================================================================
+# Operace
+# =============================================================================
+
+def _citation(c: dict) -> dict:
+    keep = {k: c.get(k) for k in ("n", "source", "page", "doc_type", "snippet", "score", "llm_score")}
+    keep["text"] = (c.get("text") or "")[:MAX_TEXT]
+    return keep
+
+
+def save_turn(user: str, conv_id: str, question: str, result: dict, settings: dict | None = None) -> int:
+    """Uloží otázku a odpověď (vč. zdrojů a výsledku kontroly). Vrací pořadí otázky v konverzaci (1, 2, …)."""
+    st = store()
+    conv = st.get(user, conv_id) or {"id": conv_id, "userId": user, "type": "conv", "created": _now(), "turns": 0,
+                                     "title": " ".join(question.split())[:80]}
+    turn = int(conv.get("turns", 0)) + 1
+    st.upsert({"id": f"{conv_id}-{turn:04d}", "userId": user, "type": "turn", "convId": conv_id, "turn": turn, "ts": _now(),
+               "question": question, "answer": result.get("answer", ""), "mode": result.get("mode", ""),
+               "citations": [_citation(c) for c in result.get("citations") or []],
+               "check": result.get("check"), "settings": settings or {}, "rating": None})
+    conv.update(turns=turn, updated=_now())
+    st.upsert(conv)
+    return turn
+
+
+def list_conversations(user: str, limit: int = 50) -> list[dict]:
+    return [{k: c.get(k) for k in ("id", "title", "created", "updated", "turns")} for c in store().conversations(user, limit)]
+
+
+def get_conversation(user: str, conv_id: str) -> dict | None:
+    st = store()
+    conv = st.get(user, conv_id)
+    if not conv or conv.get("type") != "conv":
+        return None
+    turns = [{k: t.get(k) for k in ("turn", "ts", "question", "answer", "mode", "citations", "check", "rating")}
+             for t in st.turns(user, conv_id)]
+    return {"id": conv_id, "title": conv.get("title"), "created": conv.get("created"), "updated": conv.get("updated"),
+            "turns": turns}
+
+
+def delete_conversation(user: str, conv_id: str) -> bool:
+    st = store()
+    if not st.get(user, conv_id):
+        return False
+    for t in st.turns(user, conv_id):
+        st.delete(user, t["id"])
+    st.delete(user, conv_id)
+    return True
+
+
+def set_rating(user: str, conv_id: str, turn: int, rating: str, comment: str | None = None) -> bool:
+    st = store()
+    doc = st.get(user, f"{conv_id}-{turn:04d}")
+    if not doc:
+        return False
+    doc.update(rating=rating, comment=comment, rated=_now())
+    st.upsert(doc)
+    return True

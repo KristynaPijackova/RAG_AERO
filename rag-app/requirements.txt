@@ -1,0 +1,9 @@
+fastapi>=0.115,<1
+uvicorn>=0.32,<1
+python-multipart>=0.0.12
+azure-identity>=1.19,<2
+azure-cosmos>=4.7,<5
+requests>=2.32,<3
+pypdf>=5,<7
+python-docx>=1.1,<2
+tiktoken>=0.7,<1

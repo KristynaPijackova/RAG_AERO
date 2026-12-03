@@ -1,0 +1,15 @@
+{
+  "retrieval_only": true,
+  "judges": ["correctness", "groundedness"],
+  "chunking": [
+    {"strategy": "fixed", "size": 2000, "overlap": 300, "enrich": "title"},
+    {"strategy": "structure", "size": 1500, "overlap": 0, "enrich": "title"},
+    {"strategy": "structure_parent", "size": 600, "overlap": 0, "enrich": "title"}
+  ],
+  "search": [
+    {"mode": "hybrid_semantic", "top_k": 3},
+    {"mode": "hybrid_semantic", "top_k": 3, "expand_refs": true},
+    {"mode": "hybrid_semantic", "top_k": 3, "expand_refs": true, "llm_rerank": true},
+    {"mode": "hybrid", "top_k": 3, "expand_refs": true}
+  ]
+}

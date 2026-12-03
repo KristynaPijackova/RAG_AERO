@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Porovnání chunkingu – RAG hackathon</title>
+<style>
+  /* Porovnání chunkingu: nahoře dokument a strategie, pod tím souhrn, mapa úseků a sloupce s úseky.
+     Nic se nezapisuje do indexu – volá /api/chunking/compare (app/chunk_preview.py). */
+  :root {
+    --bg: #f6f7f9; --surface: #ffffff; --ink: #1d2330; --muted: #5b6474; --line: #e0e4ea;
+    --blue: #0b6bcb; --blue-soft: #e8f1fb; --orange: #a8520c; --orange-soft: #fbeadb;
+    --green: #2e7d4f; --green-soft: #e3f3e9; --error: #b3261e; --code: #f0f3f7;
+    --seg-a: #9cc3ec; --seg-b: #5d9be0; --hit: #f5c542; --hit-soft: #fff3c4;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171c; --surface: #1c2027; --ink: #e7e9ee; --muted: #a0aab9; --line: #2c323c;
+      --blue: #5aa2ef; --blue-soft: #1f2e40; --orange: #f2a45e; --orange-soft: #3a2a1a;
+      --green: #7fd0a0; --green-soft: #183326; --error: #ff8a80; --code: #161a20;
+      --seg-a: #2f5f93; --seg-b: #4a86c8; --hit: #e3b341; --hit-soft: #4a3b12; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.55 "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--ink); }
+  .wrap { max-width: 1400px; margin: 0 auto; padding: 24px 16px 64px; display: flex; flex-direction: column; gap: 20px; }
+  h1, h2, h3 { margin: 0; line-height: 1.2; }
+  h1 { font-size: 26px; } h2 { font-size: 16px; }
+  p { margin: 0; }
+  a { color: var(--blue); }
+  .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--orange); }
+  .lead { color: var(--muted); max-width: 90ch; }
+  .topline { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: baseline; }
+  .links { display: flex; gap: 16px; flex-wrap: wrap; }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); min-width: 0; }
+  select, input[type=number], input[type=search], input[type=file] { font: inherit; font-size: 14px; color: var(--ink); background: var(--bg); border: 1.5px solid var(--line); border-radius: 8px; padding: 6px 8px; min-width: 0; max-width: 100%; }
+  input[type=number] { width: 96px; }
+  input[type=search] { width: 280px; }
+  label.check { display: flex; gap: 6px; align-items: center; font-size: 14px; color: var(--ink); }
+  button { font: inherit; font-size: 14px; border-radius: 8px; padding: 7px 14px; cursor: pointer; border: 1.5px solid var(--line); background: var(--surface); color: var(--ink); }
+  button.primary { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; }
+  button.link { border: none; background: none; color: var(--blue); padding: 2px 4px; }
+  button:disabled { opacity: .6; cursor: default; }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  .or { color: var(--muted); font-size: 13px; padding-bottom: 8px; }
+  .configs { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
+  .cfg { border: 1.5px solid var(--line); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px; background: var(--bg); }
+  .cfg .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .cfg .hint { font-size: 12.5px; color: var(--muted); }
+  .cfg select { width: 100%; }
+  .presets { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; color: var(--muted); }
+  .note { font-size: 13.5px; color: var(--muted); }
+  .note.err { color: var(--error); }
+  .tbl { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tr:last-child td { border-bottom: none; }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); background: var(--code); }
+  .warn { color: var(--orange); }
+  .map-row { display: grid; grid-template-columns: 190px 1fr; gap: 10px; align-items: center; font-size: 13px; }
+  .map-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar { display: flex; height: 26px; border-radius: 6px; overflow: hidden; background: var(--code); }
+  .seg { height: 100%; border-right: 1px solid var(--surface); cursor: pointer; flex: none; }
+  .seg:nth-child(odd) { background: var(--seg-a); } .seg:nth-child(even) { background: var(--seg-b); }
+  .seg.cut { box-shadow: inset -3px 0 0 var(--orange); }
+  .seg.hit { background: var(--hit) !important; }
+  .legend { display: flex; flex-wrap: wrap; gap: 16px; font-size: 12.5px; color: var(--muted); }
+  .legend i { display: inline-block; width: 14px; height: 10px; border-radius: 2px; vertical-align: middle; margin-right: 4px; }
+  .cols-wrap { overflow-x: auto; }
+  .cols { display: grid; gap: 12px; align-items: start; }
+  .col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .col-head { position: sticky; top: 0; z-index: 1; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .col-head small { display: block; color: var(--muted); }
+  .chunk { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; display: flex; flex-direction: column; gap: 6px; scroll-margin-top: 80px; }
+  .chunk.hit { border-color: var(--hit); box-shadow: 0 0 0 2px var(--hit) inset; }
+  .chunk.flash { animation: flash 1.2s ease-out; }
+  @keyframes flash { from { background: var(--blue-soft); } to { background: var(--surface); } }
+  .meta { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 10px; }
+  .meta b { color: var(--ink); }
+  .tag { display: inline-block; font-size: 11.5px; padding: 0 7px; border-radius: 999px; background: var(--blue-soft); color: var(--blue); }
+  .tag.w { background: var(--orange-soft); color: var(--orange); }
+  .ctx { font-size: 12px; color: var(--muted); border-left: 3px solid var(--line); padding-left: 6px; }
+  .text { white-space: pre-wrap; word-break: break-word; font-size: 13px; max-height: 15.5em; overflow: hidden; position: relative; }
+  .text.open { max-height: none; }
+  mark { background: var(--hit-soft); color: inherit; outline: 1px solid var(--hit); border-radius: 2px; }
+  details.parent summary { cursor: pointer; font-size: 12.5px; color: var(--blue); }
+  details.parent .text { max-height: 24em; overflow: auto; background: var(--code); padding: 8px; border-radius: 6px; margin-top: 6px; }
+  .empty { color: var(--muted); font-size: 14px; padding: 8px 0; }
+  @media (max-width: 640px) {
+    .map-row { grid-template-columns: 1fr; gap: 4px; }
+    input[type=search] { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topline">
+    <div>
+      <p class="eyebrow">RAG hackathon · nástroj</p>
+      <h1>Porovnání chunkingu</h1>
+    </div>
+    <div class="links"><a href="/">Chatbot</a><a href="/nahled">Co je v AI Search</a><a href="/trenink">Trénink otázek</a></div>
+  </div>
+  <p class="lead">Jeden dokument rozdělený několika strategiemi vedle sebe. Uvidíte, kolik úseků vznikne, kde se řeže
+    (uprostřed věty, uprostřed článku) a co dostane model. Do indexu se nic nezapisuje. Stejné porovnání v terminálu:
+    <code>./rag.ps1 -ResourceGroup rg-lp-rag chunks --blob &lt;soubor&gt; --compare</code>.</p>
+
+  <section class="panel" aria-labelledby="h-doc">
+    <h2 id="h-doc">1. Dokument</h2>
+    <div class="row">
+      <div class="field"><label for="blob">Z úložiště (stejné originály, ze kterých se indexuje)</label>
+        <select id="blob"><option value="">– načítám –</option></select></div>
+      <span class="or">nebo</span>
+      <div class="field"><label for="file">Nahrát jen pro náhled (neukládá se)</label>
+        <input type="file" id="file" accept=".pdf,.docx,.txt,.md,.html,.htm"></div>
+    </div>
+    <div class="row">
+      <label class="check" title="Obohacení „title“ přidá k úseku název dokumentu a nadpisy – tento text se embeduje a hledá spolu s úsekem.">
+        <input type="checkbox" id="enrich" checked> Ukázat kontext k embeddingu (název › nadpis)</label>
+      <label class="check" title="semantic volá embeddingy pro každou větu, propositions chat model pro každý článek. Trvá déle a stojí tokeny.">
+        <input type="checkbox" id="allowAzure"> Povolit dražší strategie (semantic, propositions – volají Azure OpenAI)</label>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="h-cfg">
+    <h2 id="h-cfg">2. Strategie k porovnání</h2>
+    <div class="presets">Rychlá volba:
+      <button type="button" class="link" data-preset="recommended">pevná 2000 × články × články + celý článek</button>
+      <button type="button" class="link" data-preset="sizes">pevná délka 1000 × 2000 × 3000</button>
+      <button type="button" class="link" data-preset="split">pevná × věty × rekurzivně × články</button>
+    </div>
+    <div class="configs" id="configs"></div>
+    <div class="row">
+      <button type="button" id="add">+ přidat strategii</button>
+      <button type="button" class="primary" id="run">Porovnat</button>
+      <span class="note" id="status" role="status"></span>
+    </div>
+  </section>
+
+  <section class="panel" id="results" hidden aria-labelledby="h-res">
+    <div class="topline">
+      <h2 id="h-res">3. Výsledek</h2>
+      <span class="note" id="docInfo"></span>
+    </div>
+    <div class="tbl"><table id="summary"></table></div>
+    <div>
+      <div class="row" style="margin-bottom:10px">
+        <div class="field"><label for="find">Najít text v úsecích (např. „5 km/h“ nebo „čl. 6“)</label>
+          <input type="search" id="find" placeholder="hledaný text…"></div>
+        <span class="note" id="findInfo"></span>
+      </div>
+      <div id="map" style="display:flex;flex-direction:column;gap:6px"></div>
+      <div class="legend" style="margin-top:8px">
+        <span><i style="background:var(--seg-b)"></i>úsek (šířka = délka, klik = přejít)</span>
+        <span><i style="background:var(--orange)"></i>končí uprostřed věty</span>
+        <span><i style="background:var(--hit)"></i>obsahuje hledaný text</span>
+        <span>Delší pruh = víc textu v indexu (překryv, kontext).</span>
+      </div>
+    </div>
+    <div class="cols-wrap"><div class="cols" id="cols"></div></div>
+  </section>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = n => Number(n || 0).toLocaleString("cs-CZ");
+let STRATEGIES = [], MAX = 4, data = null;
+
+const PRESETS = {
+  recommended: [{ strategy: "fixed", size: 2000, overlap: 300 }, { strategy: "structure", size: 1500, overlap: 200 },
+                { strategy: "structure_parent", size: 600, overlap: 100 }],
+  sizes: [{ strategy: "fixed", size: 1000, overlap: 150 }, { strategy: "fixed", size: 2000, overlap: 300 },
+          { strategy: "fixed", size: 3000, overlap: 450 }],
+  split: [{ strategy: "fixed", size: 2000, overlap: 300 }, { strategy: "sentences", size: 2000, overlap: 300 },
+          { strategy: "recursive", size: 2000, overlap: 300 }, { strategy: "structure", size: 1500, overlap: 200 }],
+};
+// Doporučené výchozí hodnoty po změně strategie (prázdné = výchozí z configu serveru)
+const DEFAULT_SIZE = { fixed: [2000, 300], tokens: [512, 128], sentences: [2000, 300], recursive: [2000, 300],
+  headings: [2000, 300], semantic: [1500, ""], parent_child: [800, 0], structure: [1500, 200], structure_parent: [600, 100],
+  hierarchical: [1500, 0], propositions: [3000, ""] };
+
+let configs = PRESETS.recommended.map(c => ({ ...c }));
+try { const s = JSON.parse(localStorage.getItem("chunking.configs") || "null"); if (Array.isArray(s) && s.length) configs = s; } catch {}
+const save = () => { try { localStorage.setItem("chunking.configs", JSON.stringify(configs)); } catch {} };
+
+function strategy(name) { return STRATEGIES.find(s => s.name === name) || { name, label: name, unit: "chars", description: "" }; }
+
+function drawConfigs() {
+  $("configs").innerHTML = configs.map((c, i) => {
+    const s = strategy(c.strategy), unit = s.unit === "tokens" ? "tokeny" : "znaky";
+    return `<div class="cfg">
+      <div class="head"><b>${String.fromCharCode(65 + i)}</b>
+        ${configs.length > 1 ? `<button type="button" class="link" data-remove="${i}" aria-label="Odebrat strategii ${String.fromCharCode(65 + i)}">odebrat</button>` : ""}</div>
+      <select data-i="${i}" data-k="strategy" aria-label="Strategie ${String.fromCharCode(65 + i)}">${STRATEGIES.map(x =>
+        `<option value="${esc(x.name)}"${x.name === c.strategy ? " selected" : ""}>${esc(x.label)}${x.needs_azure ? " (Azure)" : ""}</option>`).join("")}</select>
+      <div class="row">
+        <div class="field"><label>Délka (${unit})</label><input type="number" min="100" step="100" data-i="${i}" data-k="size" value="${c.size ?? ""}" placeholder="výchozí"></div>
+        <div class="field"><label>Překryv (${unit})</label><input type="number" min="0" step="50" data-i="${i}" data-k="overlap" value="${c.overlap ?? ""}" placeholder="výchozí"></div>
+      </div>
+      <p class="hint">${esc(s.description)}</p></div>`;
+  }).join("");
+  $("add").disabled = configs.length >= MAX;
+}
+
+$("configs").addEventListener("change", e => {
+  const i = +e.target.dataset.i, k = e.target.dataset.k;
+  if (k === "strategy") {
+    configs[i].strategy = e.target.value;
+    const d = DEFAULT_SIZE[e.target.value]; if (d) { configs[i].size = d[0]; configs[i].overlap = d[1] === "" ? null : d[1]; }
+    drawConfigs();
+  } else if (k) configs[i][k] = e.target.value === "" ? null : +e.target.value;
+  save();
+});
+$("configs").addEventListener("click", e => {
+  if (e.target.dataset.remove !== undefined) { configs.splice(+e.target.dataset.remove, 1); drawConfigs(); save(); }
+});
+$("add").addEventListener("click", () => { configs.push({ strategy: "sentences", size: 2000, overlap: 300 }); drawConfigs(); save(); });
+document.querySelectorAll("[data-preset]").forEach(b => b.addEventListener("click", () => {
+  configs = PRESETS[b.dataset.preset].map(c => ({ ...c })); drawConfigs(); save();
+}));
+$("file").addEventListener("change", () => { if ($("file").files.length) $("blob").value = ""; });
+$("blob").addEventListener("change", () => { if ($("blob").value) $("file").value = ""; });
+
+async function run() {
+  const fd = new FormData();
+  if ($("file").files.length) fd.append("file", $("file").files[0]);
+  else if ($("blob").value) fd.append("blob", $("blob").value);
+  else { $("status").className = "note err"; $("status").textContent = "Vyberte dokument z úložiště nebo nahrajte soubor."; return; }
+  fd.append("configs", JSON.stringify(configs.map(c => ({ ...c, allow_azure: $("allowAzure").checked }))));
+  fd.append("enrich", $("enrich").checked ? "title" : "none");
+  $("run").disabled = true; $("status").className = "note"; $("status").textContent = "Dělím dokument…";
+  try {
+    const r = await fetch("/api/chunking/compare", { method: "POST", body: fd });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.detail || ("HTTP " + r.status));
+    data = body; drawResults(); $("status").textContent = "";
+    $("results").hidden = false; $("results").scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (err) { $("status").className = "note err"; $("status").textContent = "Chyba: " + err.message; }
+  finally { $("run").disabled = false; }
+}
+$("run").addEventListener("click", run);
+
+const letter = i => String.fromCharCode(65 + i);
+const pct = x => (x >= 0 ? "+" : "") + Math.round(x * 100) + " %";
+
+function drawResults() {
+  const d = data.document;
+  $("docInfo").textContent = `${d.source} · ${d.pages} str. · ${fmt(d.chars)} znaků · tokeny ${d.tokens_exact ? "přesně" : "odhadem"}`;
+  const ok = data.results.filter(r => !r.error);
+  $("summary").innerHTML = `<thead><tr><th>Strategie</th><th class="num">Úseků</th><th class="num">Znaky min / prům / max</th>
+      <th class="num">Tokeny prům / max</th><th class="num" title="U small-to-big model dostane celý nadřazený článek">Model dostane (prům. znaků)</th>
+      <th class="num" title="Úsek končí bez tečky/dvojtečky – věta pokračuje v dalším úseku">Řez uprostřed věty</th>
+      <th class="num" title="Kolik textu je v indexu navíc oproti dokumentu (překryv, duplicity)">Navíc v indexu</th></tr></thead><tbody>` +
+    data.results.map((r, i) => r.error
+      ? `<tr><td><b>${letter(i)}</b> ${esc(r.label)}</td><td colspan="6" class="warn">${esc(r.error)}</td></tr>`
+      : `<tr><td><b>${letter(i)}</b> ${esc(r.label)} <span class="note">${r.size ?? "výchozí"}${r.overlap ? " / " + r.overlap : ""}</span></td>
+          <td class="num">${r.count}${r.truncated ? "*" : ""}</td>
+          <td class="num">${fmt(r.chars.min)} / ${fmt(r.chars.avg)} / ${fmt(r.chars.max)}</td>
+          <td class="num">${fmt(r.tokens.avg)} / ${fmt(r.tokens.max)}</td>
+          <td class="num">${r.sent_chars ? fmt(r.sent_chars.avg) : fmt(r.chars.avg)}</td>
+          <td class="num${r.cut_end ? " warn" : ""}">${r.cut_end} z ${r.count}</td>
+          <td class="num">${pct(r.overhead)}</td></tr>`).join("") + "</tbody>";
+  const maxSum = Math.max(1, ...ok.map(r => r.chars.sum));
+  $("map").innerHTML = data.results.map((r, i) => r.error ? "" :
+    `<div class="map-row"><span class="name" title="${esc(r.label)}"><b>${letter(i)}</b> ${esc(r.label)}</span>
+      <div class="bar" style="width:${Math.max(8, r.chars.sum / maxSum * 100)}%">${r.chunks.map((c, j) =>
+        `<span class="seg${c.cut_end ? " cut" : ""}" data-col="${i}" data-j="${j}" style="width:${c.chars / r.chars.sum * 100}%"
+          title="#${c.index} · str. ${c.page} · ${c.chars} znaků${c.heading ? " · " + esc(c.heading) : ""}${c.cut_end ? " · končí uprostřed věty" : ""}"></span>`).join("")}</div></div>`).join("");
+  $("cols").style.gridTemplateColumns = `repeat(${data.results.length}, minmax(300px, 1fr))`;
+  $("cols").innerHTML = data.results.map((r, i) => `<div class="col">
+      <div class="col-head"><b>${letter(i)} · ${esc(r.label)}</b>
+        <small>${r.error ? esc(r.error) : `${r.count} úseků · prům. ${fmt(r.chars.avg)} znaků${r.truncated ? " · zobrazeno prvních " + r.chunks.length : ""}`}</small></div>
+      ${r.error ? "" : r.chunks.map((c, j) => chunkHtml(c, i, j)).join("") || `<p class="empty">Žádné úseky (sken bez textu?).</p>`}
+    </div>`).join("");
+  applyFind();
+}
+
+function hl(text, q) {
+  if (!q) return esc(text);
+  const lower = text.toLowerCase(), ql = q.toLowerCase(); let out = "", pos = 0, k;
+  while ((k = lower.indexOf(ql, pos)) >= 0) { out += esc(text.slice(pos, k)) + "<mark>" + esc(text.slice(k, k + q.length)) + "</mark>"; pos = k + q.length; }
+  return out + esc(text.slice(pos));
+}
+
+function chunkHtml(c, i, j, q = "") {
+  const tags = [c.heading && !c.context ? `<span class="tag">${esc(c.heading.slice(0, 80))}</span>` : "",
+    c.cut_start ? `<span class="tag w" title="Začíná malým písmenem – pokračování věty z předchozího úseku nebo překryv">↪ začíná uprostřed věty</span>` : "",
+    c.cut_end ? `<span class="tag w" title="Končí bez tečky nebo dvojtečky – zbytek věty je v dalším úseku">končí uprostřed věty ↩</span>` : ""].join(" ");
+  return `<article class="chunk" id="c-${i}-${j}">
+    <div class="meta"><b>#${c.index}</b><span>str. ${c.page}</span><span>${fmt(c.chars)} znaků</span><span>${fmt(c.tokens)} tokenů</span></div>
+    ${tags.trim() ? `<div>${tags}</div>` : ""}
+    ${c.context ? `<div class="ctx" title="Kontext, který se embeduje spolu s úsekem">${esc(c.context)}</div>` : ""}
+    <div class="text">${hl(c.text, q)}</div>
+    ${c.text.length > 700 ? `<button type="button" class="link" data-more>celý text</button>` : ""}
+    ${c.parent ? `<details class="parent"><summary>Model dostane celý článek (${fmt(c.parent_chars)} znaků)</summary><div class="text">${hl(c.parent, q)}</div></details>` : ""}
+  </article>`;
+}
+
+$("cols").addEventListener("click", e => {
+  if (e.target.dataset.more !== undefined) {
+    const t = e.target.previousElementSibling; t.classList.toggle("open");
+    e.target.textContent = t.classList.contains("open") ? "zkrátit" : "celý text";
+  }
+});
+$("map").addEventListener("click", e => {
+  const s = e.target.closest(".seg"); if (!s) return;
+  const el = $(`c-${s.dataset.col}-${s.dataset.j}`);
+  el.scrollIntoView({ behavior: "smooth", block: "start" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+});
+
+function applyFind() {
+  if (!data) return;
+  const q = $("find").value.trim(), parts = [];
+  data.results.forEach((r, i) => {
+    if (r.error) return;
+    const hits = [];
+    r.chunks.forEach((c, j) => {
+      const hit = !!q && (c.text.toLowerCase().includes(q.toLowerCase()) || (c.parent || "").toLowerCase().includes(q.toLowerCase()));
+      const el = $(`c-${i}-${j}`);
+      el.outerHTML = chunkHtml(c, i, j, q);
+      if (hit) { $(`c-${i}-${j}`).classList.add("hit"); hits.push("#" + c.index); }
+      document.querySelector(`.seg[data-col="${i}"][data-j="${j}"]`)?.classList.toggle("hit", hit);
+    });
+    if (q) parts.push(`${letter(i)}: ${hits.length ? hits.join(", ") : "nenalezeno"}`);
+  });
+  $("findInfo").textContent = q ? "Nalezeno v úsecích – " + parts.join(" · ") : "";
+}
+let findTimer; $("find").addEventListener("input", () => { clearTimeout(findTimer); findTimer = setTimeout(applyFind, 200); });
+
+(async () => {
+  try {
+    const r = await fetch("/api/chunking/files"); const b = await r.json();
+    if (!r.ok) throw new Error(b.detail || ("HTTP " + r.status));
+    STRATEGIES = b.strategies; MAX = b.max_configs;
+    configs = configs.filter(c => STRATEGIES.some(s => s.name === c.strategy)).slice(0, MAX);
+    if (!configs.length) configs = PRESETS.recommended.map(c => ({ ...c }));
+    const want = new URLSearchParams(location.search).get("file");
+    $("blob").innerHTML = `<option value="">– vyberte –</option>` + b.files.map(f => `<option${f === want ? " selected" : ""}>${esc(f)}</option>`).join("");
+    if (!b.files.length) $("blob").innerHTML = `<option value="">(úložiště je prázdné – nahrajte soubor)</option>`;
+  } catch (err) {
+    $("status").className = "note err"; $("status").textContent = "Nepodařilo se načíst seznam dokumentů: " + err.message;
+  }
+  drawConfigs();
+  if ($("blob").value) run();
+})();
+</script>
+</body>
+</html>

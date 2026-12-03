@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dokumenty – RAG chatbot</title>
+<style>
+  /* Správa dokumentů: nahrání (s nastavením chunkingu) a seznam dokumentů v indexu. Stejný vzhled jako chat. */
+  :root {
+    --bg: #ffffff; --side: #f9f9f8; --panel: #ffffff; --hover: #efefed; --text: #1f1f1e; --muted: #6b6b68;
+    --border: #e5e5e2; --bubble: #f2f2f0; --accent: #0b6bcb; --accent-soft: #e8f1fb; --btn: #1f1f1e; --btn-text: #ffffff;
+    --error: #b3261e; --ok: #1a7f37; --warn: #9a6700; --shadow: 0 1px 2px rgba(0,0,0,.05), 0 4px 16px rgba(0,0,0,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #212121; --side: #171717; --panel: #2a2a2a; --hover: #2f2f2f; --text: #ececec; --muted: #a3a3a3;
+      --border: #383838; --bubble: #303030; --accent: #6cb0f5; --accent-soft: #1f2e40; --btn: #ececec; --btn-text: #171717;
+      --error: #ff8a80; --ok: #56d364; --warn: #e3b341; --shadow: 0 1px 2px rgba(0,0,0,.3), 0 4px 16px rgba(0,0,0,.35); }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.6 "Segoe UI", system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+  button, input, select { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+  .top { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--side); }
+  .logo { width: 30px; height: 30px; border-radius: 8px; background: var(--btn); color: var(--btn-text); display: grid; place-items: center; font-weight: 700; font-size: 14px; }
+  .top h1 { font-size: 16px; margin: 0; flex: 1; }
+  .back { border: 1px solid var(--border); border-radius: 999px; padding: 5px 14px; font-size: 14px; color: var(--text); background: var(--panel); }
+  .back:hover { background: var(--hover); text-decoration: none; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 24px 16px 60px; display: flex; flex-direction: column; gap: 20px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+  .card h2 { margin: 0; font-size: 17px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 0; }
+  .drop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; border: 2px dashed var(--border);
+    border-radius: 14px; padding: 34px 16px; text-align: center; color: var(--muted); cursor: pointer; transition: .15s; }
+  .drop b { color: var(--text); font-size: 16px; }
+  .drop.over, .drop:hover { border-color: var(--accent); background: var(--accent-soft); }
+  .drop input { display: none; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); min-width: 0; }
+  .field input, .field select { padding: 7px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); font-size: 14px; min-width: 0; }
+  details.opts summary { cursor: pointer; font-size: 14px; font-weight: 600; }
+  details.opts[open] summary { margin-bottom: 10px; }
+  ul.queue { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  ul.queue li { display: flex; gap: 10px; align-items: center; font-size: 14px; padding: 8px 12px; border-radius: 10px; background: var(--bubble); }
+  ul.queue li .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  ul.queue li.ok .s { color: var(--ok); } ul.queue li.err .s { color: var(--error); } ul.queue li .s { color: var(--muted); font-size: 13px; }
+  .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: sp 1s linear infinite; vertical-align: -1px; margin-right: 6px; }
+  @keyframes sp { to { transform: rotate(360deg); } }
+  .stats { display: flex; gap: 22px; flex-wrap: wrap; }
+  .stat b { display: block; font-size: 22px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .stat span { font-size: 12.5px; color: var(--muted); }
+  .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: space-between; }
+  .bar input[type=search] { padding: 7px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); width: 260px; max-width: 100%; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.name { overflow-wrap: anywhere; }
+  .acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .act { border: 1px solid var(--border); background: var(--panel); border-radius: 999px; padding: 2px 10px; font-size: 12.5px; cursor: pointer; color: var(--text); white-space: nowrap; }
+  .act:hover { background: var(--hover); text-decoration: none; }
+  .act.del:hover { color: var(--error); border-color: var(--error); }
+  .tbl { overflow-x: auto; }
+  .empty { color: var(--muted); text-align: center; padding: 24px; }
+  @media (max-width: 640px) {
+    .acts { justify-content: flex-start; }
+  }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="logo" aria-hidden="true">LP</div>
+  <h1>Dokumenty</h1>
+  <a class="back" href="/">← Zpět do chatu</a>
+</header>
+
+<main class="wrap">
+  <section class="card" aria-labelledby="hUp">
+    <h2 id="hUp">Nahrát dokumenty</h2>
+    <label class="drop" id="drop">
+      <input type="file" id="file" multiple accept=".pdf,.docx,.txt,.md,.csv">
+      <span aria-hidden="true" style="font-size:26px">⇪</span>
+      <b>Přetáhněte sem PDF / DOCX</b>
+      <span>nebo klikněte pro výběr souborů · max. 20 MB na soubor</span>
+    </label>
+    <div class="grid">
+      <div class="field"><label for="uploadType">Typ dokumentu (volitelné)</label>
+        <input type="text" id="uploadType" placeholder="např. smernice, navod, provozni-rad"></div>
+    </div>
+    <details class="opts">
+      <summary>Chunking: <span id="chunkSummary">načítám…</span></summary>
+      <div class="grid">
+        <div class="field"><label for="strategy">Strategie</label><select id="strategy"></select></div>
+        <div class="field"><label for="size" id="sizeLabel">Délka úseku (znaky)</label><input type="number" id="size" min="50" max="8000" step="50"></div>
+        <div class="field"><label for="overlap" id="overlapLabel">Překryv (znaky)</label><input type="number" id="overlap" min="0" max="2000" step="10"></div>
+        <div class="field"><label for="enrich">Obohacení</label>
+          <select id="enrich"><option value="none">žádné</option><option value="title">název + nadpisy</option><option value="llm">kontext od LLM</option></select></div>
+      </div>
+      <p class="hint" id="strategyHint"></p>
+      <p class="hint">Stejné nastavení jako v chatu (Nastavení → Chunking). Všechny dokumenty v indexu by měly mít
+        stejnou strategii – po její změně je přeindexujte v Nastavení chatu. Porovnat strategie na konkrétním dokumentu
+        jde na stránce <a href="/chunking">Porovnat chunking</a>.</p>
+    </details>
+    <ul class="queue" id="queue"></ul>
+  </section>
+
+  <section class="card" aria-labelledby="hDocs">
+    <div class="bar">
+      <h2 id="hDocs">Dokumenty v indexu</h2>
+      <input type="search" id="filter" placeholder="Hledat podle názvu…" aria-label="Hledat dokument podle názvu">
+    </div>
+    <div class="stats" id="stats"></div>
+    <div class="tbl"><table>
+      <thead><tr><th>Dokument</th><th class="num">Úseků</th><th style="text-align:right">Akce</th></tr></thead>
+      <tbody id="docs"><tr><td colspan="3" class="empty">Načítám…</td></tr></tbody>
+    </table></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || ("HTTP " + r.status));
+  return body;
+}
+
+// --- Nastavení chunkingu: sdílené s chatem přes localStorage („rag-settings“) ---
+const KEYS = ["strategy", "size", "overlap", "enrich"];
+let CFG = {}, STRATEGIES = [];
+function saved() { try { return JSON.parse(localStorage.getItem("rag-settings") || "{}"); } catch { return {}; } }
+function save() {
+  const s = saved(); for (const k of KEYS) s[k] = $(k).value;
+  try { localStorage.setItem("rag-settings", JSON.stringify(s)); } catch {}
+  summary();
+}
+function unit() { return (STRATEGIES.find(x => x.name === $("strategy").value) || {}).unit === "tokens" ? "tokeny" : "znaky"; }
+function summary() {
+  const s = STRATEGIES.find(x => x.name === $("strategy").value);
+  $("chunkSummary").textContent = `${s ? s.label : $("strategy").value}, ${$("size").value || "výchozí"} ${unit()}` +
+    ($("overlap").value ? `, překryv ${$("overlap").value}` : "") + ` · obohacení: ${$("enrich").selectedOptions[0]?.text || ""}`;
+  $("sizeLabel").textContent = `Délka úseku (${unit()})`; $("overlapLabel").textContent = `Překryv (${unit()})`;
+  $("strategyHint").textContent = s ? s.description + (s.needs_azure ? " Volá Azure OpenAI už při dělení (dražší)." : "") : "";
+}
+$("strategy").addEventListener("change", () => {
+  $("size").value = unit() === "tokeny" ? CFG.chunk_tokens : CFG.chunk_chars;
+  $("overlap").value = unit() === "tokeny" ? CFG.chunk_token_overlap : CFG.chunk_overlap;
+  save();
+});
+["size", "overlap", "enrich"].forEach(k => $(k).addEventListener("change", save));
+
+async function loadConfig() {
+  try {
+    CFG = await api("/api/config"); STRATEGIES = CFG.strategies || [];
+    const s = saved();
+    $("strategy").innerHTML = STRATEGIES.map(x => `<option value="${esc(x.name)}">${esc(x.label)}</option>`).join("");
+    $("strategy").value = STRATEGIES.some(x => x.name === s.strategy) ? s.strategy : CFG.chunk_strategy;
+    $("enrich").value = s.enrich || CFG.enrich;
+    $("size").value = s.size || (unit() === "tokeny" ? CFG.chunk_tokens : CFG.chunk_chars);
+    $("overlap").value = s.overlap ?? (unit() === "tokeny" ? CFG.chunk_token_overlap : CFG.chunk_overlap);
+    summary();
+  } catch (e) { $("chunkSummary").textContent = "nastavení se nepodařilo načíst: " + e.message; }
+}
+
+// --- Nahrávání: soubor po souboru, ať je vidět průběh ---
+async function upload(files) {
+  for (const f of files) {
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="n">${esc(f.name)}</span><span class="s"><span class="spin"></span>zpracovávám (extrakce, embeddingy, indexace)…</span>`;
+    $("queue").prepend(li);
+    const fd = new FormData();
+    fd.append("files", f);
+    if ($("uploadType").value.trim()) fd.append("doc_type", $("uploadType").value.trim());
+    fd.append("strategy", $("strategy").value); fd.append("enrich", $("enrich").value);
+    if ($("size").value) fd.append("size", $("size").value);
+    if ($("overlap").value !== "") fd.append("overlap", $("overlap").value);
+    try {
+      const [r] = await api("/api/upload", { method: "POST", body: fd });
+      if (r.error) throw new Error(r.error);
+      li.className = "ok"; li.querySelector(".s").textContent = `✓ ${r.chunks} ${r.chunks === 1 ? "úsek" : r.chunks >= 2 && r.chunks <= 4 ? "úseky" : "úseků"}`;
+    } catch (e) { li.className = "err"; li.querySelector(".s").textContent = "✕ " + e.message; }
+    loadDocs();
+  }
+}
+$("file").addEventListener("change", e => { upload([...e.target.files]); e.target.value = ""; });
+const drop = $("drop");
+["dragover", "dragenter"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", e => upload([...e.dataTransfer.files]));
+
+// --- Seznam dokumentů ---
+let DOCS = [];
+function drawDocs() {
+  const q = $("filter").value.trim().toLowerCase();
+  const rows = DOCS.filter(d => !q || d.name.toLowerCase().includes(q));
+  const enc = encodeURIComponent;
+  $("docs").innerHTML = rows.length ? rows.map(d => `<tr>
+      <td class="name">${esc(d.name)}</td><td class="num">${d.chunks}</td>
+      <td><div class="acts">
+        <a class="act" href="/?view=${enc(d.name)}" title="Otevřít dokument v náhledu v chatu">📄 Náhled</a>
+        <a class="act" href="/?scope=${enc(d.name)}" title="Otevřít chat, který hledá jen v tomto dokumentu">🔎 Ptát se</a>
+        <a class="act" href="/chunking?file=${enc(d.name)}" title="Porovnat strategie chunkingu na tomto dokumentu">✂ Chunking</a>
+        <button type="button" class="act del" data-del="${esc(d.name)}">Smazat</button>
+      </div></td></tr>`).join("")
+    : `<tr><td colspan="3" class="empty">${DOCS.length ? "Žádný dokument neodpovídá hledání." : "Zatím žádné dokumenty – nahrajte první nahoře."}</td></tr>`;
+}
+async function loadDocs() {
+  try {
+    DOCS = await api("/api/documents"); drawDocs();
+    const chunks = DOCS.reduce((n, d) => n + d.chunks, 0);
+    $("stats").innerHTML = `<div class="stat"><b>${DOCS.length}</b><span>dokumentů</span></div>` +
+      `<div class="stat"><b>${chunks.toLocaleString("cs-CZ")}</b><span>úseků v indexu</span></div>`;
+  } catch (e) { $("docs").innerHTML = `<tr><td colspan="3" class="empty" style="color:var(--error)">${esc(e.message)}</td></tr>`; }
+}
+$("filter").addEventListener("input", drawDocs);
+$("docs").addEventListener("click", async e => {
+  const name = e.target.closest?.("[data-del]")?.dataset.del;
+  if (!name || !confirm(`Smazat „${name}“ z indexu i úložiště? Nejde to vrátit.`)) return;
+  await api("/api/documents/" + encodeURIComponent(name), { method: "DELETE" }).catch(err => alert(err.message));
+  loadDocs();
+});
+
+loadConfig();
+loadDocs();
+</script>
+</body>
+</html>

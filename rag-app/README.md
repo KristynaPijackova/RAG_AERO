@@ -1,0 +1,221 @@
+# RAG chatbot nad Azure AI Search
+
+Frontend (chat + nahrávání dokumentů + nastavení) a backend (FastAPI) v jednom kontejneru.
+Běží v Container App uvnitř VNET a na Azure OpenAI, AI Search i Storage chodí přes private endpointy
+a managed identitu, bez API klíčů. Skripty (ingest, eval…) běží z notebooku přes `../rag.ps1`.
+
+## Jak to funguje
+
+```
+Nahrání dokumentu (PDF/DOCX/TXT/MD/CSV)
+  → extrakce textu (pypdf / python-docx; nadpisy DOCX → markdown #)       chunking.extract()
+  → úseky: pevná délka (2 000 znaků, překryv 300) nebo podle nadpisů     chunking.make_chunks()
+  → embeddingy text-embedding-3-large (3072 dimenzí)                      azure_clients.embed()
+  → originál do Blob Storage (kontejner documents)
+  → úseky do indexu "docs" (vytvoří se / doplní sám)                      rag.ingest()
+
+Dotaz
+  → vyhledávání: keyword | vector | hybrid | hybrid_semantic (výchozí)    rag.search()
+  → top 5 úseků + systémový prompt (app/prompts/system.md) + historie     rag.build_messages()
+  → gpt-5.1 odpoví jen z úseků, s citacemi [1] … [5]                       rag.answer() / answer_stream()
+```
+
+Když sémantický reranker není k dispozici (Basic tier má 1 000 dotazů/měs. zdarma), aplikace
+automaticky přejde na čisté hybridní vyhledávání. Režim je vidět u zdrojů pod odpovědí.
+
+## Soubory
+
+| Soubor | Obsah |
+|---|---|
+| [app/config.py](app/config.py) | Všechny parametry (chunking, vyhledávání, prompt) – přepisují se env proměnnými |
+| [app/prompts/system.md](app/prompts/system.md) | Systémový prompt (čte se při každém dotazu) |
+| [app/azure_clients.py](app/azure_clients.py) | REST volání OpenAI / Search / Storage s Entra ID tokeny, retry na 429, streaming |
+| [app/chunking.py](app/chunking.py) | Extrakce textu a metadat, základní strategie (fixed, headings), náhled úseků |
+| [app/chunkers.py](app/chunkers.py) | Registr 7 strategií chunkingu (tokens, sentences, recursive, semantic, parent_child …) a obohacení úseků |
+| [app/tokens.py](app/tokens.py) | Počítání a dělení po tokenech (tiktoken) |
+| [app/docintel.py](app/docintel.py) | Volitelná extrakce přes Document Intelligence (OCR, tabulky, nadpisy z PDF) |
+| [docs/TECHNICKY_PRUVODCE.md](docs/TECHNICKY_PRUVODCE.md) | **Technický průvodce**: všechny techniky, parametry, evaluace, odkazy na MS Learn |
+| [app/rag.py](app/rag.py) | Indexace, přeindexování, vyhledávání (4 režimy + filtry), odpověď |
+| [app/main.py](app/main.py) | API (viz níže) |
+| [static/index.html](static/index.html) | Frontend (bez buildu, čisté HTML + JS) |
+| [scripts/](scripts/) | CLI pro samostatné volání funkcí (`ask`, `search`, `chunks`, `ingest`, `stats`, `reset_index`) |
+| [eval/](eval/) | Sada otázek, `run_eval.py` (hit@k, MRR, správnost, groundedness), `sweep.py`, `generate_questions.py`, `azure_ai_eval.py` |
+
+API: `POST /api/chat`, `POST /api/chat/stream` (NDJSON), `POST /api/upload`, `POST /api/reindex`,
+`GET /api/documents`, `DELETE /api/documents/{name}`, `GET /api/config`, `GET /api/stats`, `POST /api/feedback`.
+
+## Co se ladí na workshopu
+
+Místa jsou v kódu označená `# WORKSHOP:`.
+
+| Co | Kde |
+|---|---|
+| Režim vyhledávání, počet úryvků, filtr typu dokumentu | panel *Vyhledávání* ve frontendu, nebo `--mode`, `--top-k`, `--doc-type` ve skriptech |
+| Chunking (strategie, délka, překryv) | panel *Chunking* → *Přeindexovat všechny dokumenty*, nebo `ingest --from-blob --reset --strategy headings --size 1200` |
+| Prompt (tón, jazyk, „nevím“) | `app/prompts/system.md`, pak nasadit |
+| Výchozí hodnoty | env proměnné `RAG_CHUNK_STRATEGY`, `RAG_CHUNK_CHARS`, `RAG_CHUNK_OVERLAP`, `RAG_SEARCH_MODE`, `RAG_TOP_K`, `RAG_VECTOR_K`, `RAG_HISTORY_MESSAGES` |
+| Typ dokumentu | při nahrání (pole ve frontendu, `--doc-type`), nebo název souboru `TYP__nazev.pdf` |
+
+Zapnutý *Debug* ve frontendu ukáže vrácené úryvky a celý prompt poslaný modelu.
+Zpětná vazba 👍/👎 jde do logu (`ContainerAppConsoleLogs_CL | where Log_s has "FEEDBACK"`),
+spotřeba tokenů taky (`where Log_s has "TOKENS"`).
+
+## Cvičiště otázek (`/trenink`)
+
+Stránka pro uživatele, kteří se učí ptát RAG asistenta. Odkaz je v levém panelu chatbota.
+Nad převyprávěním čtyř knih (Pýcha a předsudek, Pán prstenů, Saturnin, Malý princ) ukazuje,
+které úryvky Search našel, které dostal model (top K), odpověď s citacemi a hodnocení otázky 1–5.
+
+- Vlastní index `trenink-knihy` (český analyzér `cs.microsoft`), oddělený od dokumentů v `docs`.
+  Vytvoří a naplní se sám při prvním dotazu (35 úryvků = jedno volání embeddingů).
+- Data: [app/trenink_data.json](app/trenink_data.json), logika: [app/trenink.py](app/trenink.py),
+  stránka: [static/trenink.html](static/trenink.html).
+- Po změně dat: `POST /api/trenink/reset` (smaže a znovu naplní index).
+- Výchozí režim je `hybrid` bez semantic rankeru, protože free kvóta (~1 000 dotazů/měs.) je sdílená
+  s chatbotem. Semantic si uživatel zapne ručně.
+- Env: `RAG_TRAINING_INDEX` (výchozí `trenink-knihy`), `RAG_TRAINING_ANALYZER` (`cs.microsoft`, prázdné = standardní),
+  `RAG_TRAINING_MODE` (`hybrid`).
+- Dotazy jdou do logu (`ContainerAppConsoleLogs_CL | where Log_s has "TRENINK"`).
+
+- U každého dotazu je vidět surový dotaz do AI Search a jeho odpověď (JSON) a přesný prompt pro model.
+  Otázka se po každém dotazu automaticky ohodnotí a stránka nabídne vylepšenou formulaci.
+
+API: `GET /api/trenink/books`, `POST /api/trenink/search`, `POST /api/trenink/ask` (NDJSON),
+`POST /api/trenink/evaluate`, `POST /api/trenink/reset`.
+
+## Náhled dokumentu se zvýrazněním zdroje
+
+V chatu jde otevřít originál dokumentu v panelu vpravo (na užší obrazovce přes celou šířku):
+
+- **štítek citace** v odpovědi (např. `A · s. 2`) → dokument se otevře na dané straně a zvýrazní se úryvky,
+  ze kterých odpověď vychází (citované v textu odpovědi); šipkami ‹ › se přechází mezi nimi,
+- ve zdrojích **📄 Otevřít dokument** a u úryvku **Zobrazit v dokumentu**,
+- v seznamu dokumentů vlevo **📄** = celý dokument bez zvýraznění.
+
+PDF se zobrazuje přes PDF.js (stránky + textová vrstva, stažené při buildu image do `static/vendor/pdfjs`,
+jinak z cdnjs). DOCX/TXT/MD se zobrazí jako text po stranách ze stejné extrakce jako při indexaci. Zvýraznění
+hledá věty úryvku v textu stránky bez ohledu na mezery a velikost písmen, takže drobné rozdíly v extrakci nevadí;
+nadpisová cesta „A › B“ z chunkingu se nehledá (v originále není).
+
+API: `GET /api/documents/{name}/file` (originál, inline), `GET /api/documents/{name}/text` (text po stranách);
+citace v `/api/chat` obsahují pole `text` s celým úsekem.
+
+## Porovnání chunkingu (`/chunking`)
+
+Jeden dokument rozdělený 1–4 strategiemi vedle sebe; do indexu se nic nezapisuje. Dokument se vybere
+z úložiště (stejné originály, ze kterých se indexuje) nebo nahraje jen pro náhled. Stránka ukáže:
+
+- souhrn: počet úseků, délky ve znacích a tokenech, kolik dostane model (u small-to-big celý článek),
+  kolik úseků končí uprostřed věty a kolik textu je v indexu navíc (překryv),
+- mapu úseků (šířka = délka, oranžová hrana = řez uprostřed věty, klik = přejít na úsek),
+- hledání textu napříč strategiemi – ukáže, ve kterých úsecích je např. „5 km/h“ (fakt rozdělený
+  do dvou úseků je hned vidět),
+- sloupce s úseky: strana, nadpis, kontext k embeddingu, celý text a u `parent_child`/`structure_parent`
+  i celý článek, který dostane model.
+
+Dražší strategie (`semantic`, `propositions`) volají Azure OpenAI, proto se musí povolit zaškrtávátkem.
+Odkaz s předvybraným dokumentem: `/chunking?file=<název>`. Logika je v [app/chunk_preview.py](app/chunk_preview.py),
+stránka v [static/chunking.html](static/chunking.html). API: `GET /api/chunking/files`,
+`POST /api/chunking/compare` (form: `blob` nebo `file`, `configs` JSON, `enrich` none|title).
+
+## Náhled do AI Search (`/nahled`)
+
+Jen pro čtení: schéma indexu (pole a atributy, analyzér, vektorové a sémantické nastavení), počet záznamů
+a velikost a prohlížeč uložených úseků s filtry podle dokumentu, typu a textu, včetně surového JSON.
+Povolené jsou jen indexy této aplikace (`docs` a `trenink-knihy`). Vektory se nezobrazují, protože
+v indexu nejsou `retrievable`. Logika je v [app/nahled.py](app/nahled.py), stránka v [static/nahled.html](static/nahled.html).
+
+API: `GET /api/nahled/indexes`, `GET /api/nahled/{index}/schema`, `GET /api/nahled/{index}/documents`.
+
+## Přihlášení (společné jméno a heslo)
+
+Celá aplikace (stránky i API) je za HTTP Basic přihlášením, jedno jméno a heslo pro všechny.
+Volná je jen `/api/health`. Prohlížeč zobrazí vlastní přihlašovací okno a pamatuje si ho do zavření.
+
+- Jméno: env `APP_USER` (nastaveno `hackathon`), heslo: env `APP_PASSWORD` → Container App secret `app-password`.
+- Aktuální přístupové údaje jsou v `../pristup_aplikace.txt` (lokálně, nesdílet veřejně).
+- Bez `APP_PASSWORD` je přihlášení vypnuté (lokální vývoj).
+- Změna hesla:
+  ```powershell
+  az containerapp secret set -g rg-lp-rag -n ca-lp-rag-web --secrets "app-password=<NOVE_HESLO>"
+  az containerapp revision restart -g rg-lp-rag -n ca-lp-rag-web --revision <AKTIVNI_REVIZE>
+  ```
+- Pozor: nové nasazení infrastruktury přes `deploy.ps1` (Bicep) secret a env proměnné přepíše. Po něm je nastavte znovu
+  (`az containerapp update --set-env-vars APP_USER=hackathon APP_PASSWORD=secretref:app-password`).
+- Je to jednoduchá ochrana pro hackathon. Pro produkci patří přihlášení přes Entra ID (Easy Auth, viz NAVOD.md 4.7).
+
+## Nasazení
+
+Z kořene projektu (Docker Desktop; build běží lokálně, pro push si skript dočasně přidá IP notebooku do pravidel ACR
+a po push ji zase odebere – stejně jako DevOps pipeline):
+
+```powershell
+./deploy-app.ps1 -SubscriptionId <SUB_ID> -ResourceGroup rg-lp-rag -AppDir ./rag-app
+```
+
+## Skripty z notebooku
+
+Služby přijímají provoz jen z VNET a z IP v allowlistu. Skripty proto běží z vašeho notebooku přes `../rag.ps1`
+(v kořeni projektu): načte env proměnné z webové Container App, vynechá `AZURE_CLIENT_ID` (použije se váš `az login`
+účet s rolemi skupiny vývojářů) a spustí `python -m …` lokálně ve složce `rag-app` (s `rag-app/.venv`, pokud existuje).
+
+Předpoklady: IP notebooku v allowlistu (`./deploy.ps1 … -AllowMyIp`), Python 3.11+,
+`python -m pip install -r rag-app/requirements.txt`. Soubory se zadávají lokální cestou.
+
+```powershell
+./rag.ps1 -ResourceGroup rg-lp-rag stats                                        # stav indexu a konfigurace
+./rag.ps1 -ResourceGroup rg-lp-rag ask "Kdo schvaluje výjimky?" --debug         # odpověď s citacemi + prompt
+./rag.ps1 -ResourceGroup rg-lp-rag search "Kdo schvaluje výjimky?" --compare    # úryvky ve všech 4 režimech
+./rag.ps1 -ResourceGroup rg-lp-rag chunks --blob smernice.docx --strategy headings --size 1200  # náhled chunkingu (originál z úložiště)
+./rag.ps1 -ResourceGroup rg-lp-rag ingest C:\data --doc-type smernice           # nahrát soubory z lokální složky
+./rag.ps1 -ResourceGroup rg-lp-rag ingest --from-blob --reset --size 1200       # přeindexovat vše z úložiště
+./rag.ps1 -ResourceGroup rg-lp-rag eval --questions C:\data\questions.csv --label baseline   # výsledky v rag-app/eval/results
+./rag.ps1 -ResourceGroup rg-lp-rag chunks --blob smernice.docx --compare        # všechny strategie chunkingu vedle sebe
+./rag.ps1 -ResourceGroup rg-lp-rag eval --retrieval-only --label chunk-2000     # jen vyhledávání (hit@k, MRR) – rychlé
+./rag.ps1 -ResourceGroup rg-lp-rag sweep C:\data\sweep.json                     # kombinace chunkingu × vyhledávání (vzor eval/sweep_example.json)
+./rag.ps1 -ResourceGroup rg-lp-rag genq -n 20 --out C:\data\q_synt.csv          # syntetické testovací otázky
+./rag.ps1 -ResourceGroup rg-lp-rag ask "Můžu dostat kartu bez školení?" --expand-refs   # dohledá i odkazované § / články
+./rag.ps1 -ResourceGroup rg-lp-rag ask "Kolik se platí za ztrátu?" --source smernice__navstevy-a-doprovod.pdf   # jen v jedné směrnici
+./rag.ps1 -ResourceGroup rg-lp-rag ask "Kdo schvaluje výjimky?" --check fix      # ověří tvrzení proti úryvkům, nepodložená opraví
+./rag.ps1 -ResourceGroup rg-lp-rag search "únik paliva" --neighbors 1             # + sousední úseky (pokračování textu)
+./rag.ps1 -ResourceGroup rg-lp-rag search "rychlost v hangáru" --llm-rerank        # přeřazení 15 kandidátů chat modelem (skóre 0–3)
+```
+
+Benchmark chunkingu pro směrnice a návody: `python -m eval.chunk_benchmark` (lokálně, bez Azure),
+výsledky a postup ostrého měření v `../Benchmark_chunkingu.md`.
+
+Všechny techniky a parametry podrobně: [docs/TECHNICKY_PRUVODCE.md](docs/TECHNICKY_PRUVODCE.md).
+
+Skripty může spouštět každý účastník ze svého notebooku, pokud je jeho IP v allowlistu.
+Vlastní prompt bez nasazení: před spuštěním nastavit `$env:RAG_PROMPT_FILE = 'C:\data\system.md'`
+(platí jen pro skripty spuštěné v tomtéž okně PowerShellu).
+Zadání úloh a tahák: `../Workshop_zadani_uloh_a_tahak.md`.
+
+## Vyhodnocení kvality
+
+`eval/questions.csv` (oddělovač `;`, UTF-8): `id;otazka;ocekavana_odpoved;zdroj`.
+`ocekavana_odpoved = NEVÍ` znamená, že správně je odmítnout. `zdroj` = část názvu souboru s odpovědí.
+Skript hodnotí správnost (LLM-as-judge: správně / částečně / špatně) a zda byl nalezen správný zdroj,
+vypíše `Skóre X / N` a porovná s minulým během. CSV s výsledky se otevře rovnou v Excelu.
+
+## Lokální spuštění
+
+Chunking jde zkoušet bez Azure: `python -m scripts.chunks soubor.docx --strategy headings`.
+Celá aplikace lokálně jen UI (Azure služby jsou zvenku nedostupné):
+
+```powershell
+docker build -t rag-app .
+docker run -p 8080:80 rag-app
+```
+
+## Ladění
+
+```powershell
+az containerapp logs show -n ca-lp-rag-web -g rg-lp-rag --follow
+```
+
+## Konfigurace (env proměnné, nastavuje je Bicep)
+
+`AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_CHAT_DEPLOYMENT`, `AZURE_OPENAI_EMBEDDING_DEPLOYMENT`,
+`AZURE_SEARCH_ENDPOINT`, `AZURE_STORAGE_BLOB_ENDPOINT`, `AZURE_CLIENT_ID` (managed identita),
+volitelně `AZURE_SEARCH_INDEX` (výchozí `docs`) a parametry `RAG_*` výše.

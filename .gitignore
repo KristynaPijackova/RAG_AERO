@@ -1,0 +1,27 @@
+# Ignore everything at the top level by default
+/*
+
+# ...then include code and markdown docs
+!/.gitignore
+!/LICENSE
+!/rag-app/
+!/infra/
+!/notebooks/
+!/tools/
+!/*.ps1
+!/*.md
+
+# Never commit
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+node_modules/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+*.docx
+*.xlsx
+*.pdf
+pristup_aplikace.txt

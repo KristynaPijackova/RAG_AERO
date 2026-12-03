@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trénink otázek – RAG hackathon</title>
+<style>
+  /* Pracovní plocha: vlevo dotaz, nalezené úryvky a odpověď; vpravo výzvy a tipy. Na mobilu pod sebou. */
+  :root {
+    --bg: #f6f7f9; --surface: #ffffff; --ink: #1d2330; --muted: #5b6474; --line: #e0e4ea;
+    --blue: #0b6bcb; --blue-soft: #e8f1fb; --orange: #a8520c; --orange-soft: #fbeadb;
+    --green: #2e7d4f; --green-soft: #e3f3e9; --error: #b3261e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171c; --surface: #1c2027; --ink: #e7e9ee; --muted: #a0aab9; --line: #2c323c;
+      --blue: #5aa2ef; --blue-soft: #1f2e40; --orange: #f2a45e; --orange-soft: #3a2a1a;
+      --green: #7fd0a0; --green-soft: #183326; --error: #ff8a80; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.55 "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--ink); }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 24px 16px 64px; display: flex; flex-direction: column; gap: 20px; }
+  h1, h2, h3 { margin: 0; line-height: 1.2; }
+  h1 { font-size: 26px; }
+  h2 { font-size: 16px; }
+  h3 { font-size: 15px; }
+  p { margin: 0; }
+  a { color: var(--blue); }
+  .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--orange); }
+  .lead { color: var(--muted); max-width: 78ch; }
+  header { display: flex; flex-direction: column; gap: 6px; }
+  .topline { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: baseline; }
+
+  .books { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .books .lbl { font-size: 13px; color: var(--muted); margin-right: 4px; }
+  .chip { font: inherit; font-size: 14px; border: 1.5px solid var(--line); background: var(--surface); color: var(--ink); padding: 5px 12px; border-radius: 999px; cursor: pointer; }
+  .chip[aria-pressed="true"] { border-color: var(--blue); background: var(--blue-soft); color: var(--blue); font-weight: 700; }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; align-items: start; }
+  .col { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  textarea { width: 100%; min-height: 80px; resize: vertical; font: inherit; font-size: 16px; color: var(--ink); background: var(--bg); border: 1.5px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+  select { font: inherit; font-size: 14px; color: var(--ink); background: var(--bg); border: 1.5px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+  .spacer { flex: 1; }
+  .btn { font: inherit; font-weight: 700; font-size: 14px; border-radius: 9px; padding: 9px 15px; cursor: pointer; border: 1.5px solid var(--blue); }
+  .primary { background: var(--blue); color: #fff; }
+  .secondary { background: transparent; color: var(--blue); }
+  .ghost { border-color: var(--line); background: transparent; color: var(--muted); font-weight: 600; }
+  .btn:disabled { opacity: .55; cursor: default; }
+
+  .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .hint { font-size: 13px; color: var(--muted); }
+  .modeinfo { font-size: 13.5px; color: var(--muted); background: var(--bg); border-radius: 8px; padding: 8px 12px; }
+  .modeinfo b { color: var(--ink); }
+  .warn { color: var(--orange); font-weight: 700; }
+  .hits { display: flex; flex-direction: column; gap: 10px; }
+  .hit { border: 1.5px solid var(--line); border-left: 4px solid var(--blue); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .hit.out { border-left-color: var(--line); opacity: .62; }
+  .hit .meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; color: var(--muted); }
+  .rank { font-weight: 700; color: var(--blue); font-size: 15px; min-width: 26px; }
+  .hit.out .rank { color: var(--muted); }
+  .tag { font-size: 12px; font-weight: 700; padding: 1px 8px; border-radius: 999px; background: var(--blue-soft); color: var(--blue); }
+  .bar { height: 6px; width: 90px; background: var(--line); border-radius: 3px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--blue); }
+  .hit .title { font-weight: 700; }
+  .hit .text { font-size: 14px; color: var(--muted); }
+  mark { background: var(--orange-soft); color: var(--ink); border-radius: 3px; padding: 0 2px; }
+  .cut { display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 700; color: var(--orange); }
+  .cut::before, .cut::after { content: ""; flex: 1; border-top: 2px dashed var(--orange); }
+  .empty { color: var(--muted); font-size: 14px; }
+  pre { margin: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px; overflow: auto; max-height: 420px; font: 12.5px/1.5 ui-monospace, Consolas, monospace; white-space: pre; }
+  .raw { display: flex; flex-direction: column; gap: 8px; }
+  .raw .note { margin-top: 4px; }
+
+  .answer { white-space: pre-wrap; font-size: 15.5px; background: var(--bg); border-radius: 10px; padding: 12px 14px; border: 1px solid var(--line); min-height: 50px; }
+  .answer.placeholder { color: var(--muted); font-style: italic; }
+  .note { font-size: 13px; color: var(--muted); }
+  .note.err { color: var(--error); }
+  .score { display: flex; align-items: center; gap: 12px; }
+  .score b { font-size: 30px; color: var(--blue); line-height: 1; }
+  .crit { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 4px 8px; font-size: 14px; }
+  .ok { color: var(--green); font-weight: 700; }
+  .ko { color: var(--orange); font-weight: 700; }
+  .better { background: var(--green-soft); border-radius: 10px; padding: 10px 14px; }
+  .better b { color: var(--green); }
+
+  .challenges { display: flex; flex-direction: column; gap: 10px; }
+  .ch { border: 1.5px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .ch.done { border-color: var(--green); background: var(--green-soft); }
+  .ch .row { display: flex; gap: 10px; align-items: flex-start; }
+  .ch input { margin-top: 3px; width: 18px; height: 18px; accent-color: var(--green); flex: none; }
+  .ch .task { font-weight: 600; }
+  .ch .kind { font-size: 12px; font-weight: 700; color: var(--orange); text-transform: uppercase; letter-spacing: .06em; }
+  details summary { cursor: pointer; font-size: 13px; color: var(--blue); font-weight: 700; }
+  details p { font-size: 13.5px; color: var(--muted); margin-top: 6px; }
+  .tips { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+  .how { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .how .panel { padding: 14px 16px; gap: 6px; }
+  .how p { font-size: 14px; color: var(--muted); }
+  .library { display: flex; flex-direction: column; gap: 8px; max-height: 520px; overflow-y: auto; margin-top: 10px; }
+  .lib-item { font-size: 13.5px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+  footer { font-size: 13px; color: var(--muted); }
+  @media (max-width: 900px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="topline">
+      <p class="eyebrow">Cvičiště pro RAG asistenty</p>
+      <span><a href="/">← Chatbot</a> · <a href="/nahled?index=trenink-knihy">Co je v AI Search</a></span>
+    </div>
+    <h1>Trénink otázek nad knihovnou</h1>
+    <p class="lead">Ptejte se na čtyři známé knihy. Uvidíte, které úryvky Azure AI Search vrátil (i v surovém JSON), které z nich dostal model (top K), přesný prompt a odpověď. Každá otázka se automaticky ohodnotí a dostanete návrh lepší formulace.</p>
+  </header>
+
+  <div class="books" id="books" role="group" aria-label="Filtr podle knihy"></div>
+
+  <div class="grid">
+    <div class="col">
+      <section class="panel" aria-labelledby="q-h">
+        <div class="section-head"><h2 id="q-h">Vaše otázka</h2><span class="hint">Enter = odeslat, Shift+Enter = nový řádek</span></div>
+        <textarea id="q" placeholder="Např. Jak se jmenuje mladší sestra pana Darcyho?"></textarea>
+        <div class="controls">
+          <label class="field" for="mode">Vyhledávání
+            <select id="mode">
+              <option value="keyword">Fulltext – stejná slova</option>
+              <option value="vector">Vektory – podobný význam</option>
+              <option value="hybrid">Hybrid – obojí</option>
+              <option value="hybrid_semantic">Hybrid + semantic ranker</option>
+            </select>
+          </label>
+          <label class="field" for="topk">Úryvků pro model (top K)
+            <select id="topk"><option>3</option><option selected>5</option><option>8</option></select>
+          </label>
+          <span class="spacer"></span>
+          <button class="btn secondary" id="searchBtn" type="button">Jen vyhledat</button>
+          <button class="btn primary" id="askBtn" type="button">Zeptat se</button>
+        </div>
+        <p class="modeinfo" id="modeInfo"></p>
+      </section>
+
+      <section class="panel" aria-labelledby="hits-h">
+        <div class="section-head"><h2 id="hits-h">1 · Co vyhledávání našlo</h2><span class="hint" id="hitsInfo"></span></div>
+        <div class="hits" id="hits"><p class="empty">Zatím žádný dotaz. Zkuste některou výzvu vpravo.</p></div>
+        <details id="rawBox" hidden>
+          <summary>Co přesně šlo do Azure AI Search a co vrátil (JSON)</summary>
+          <div class="raw">
+            <p class="note">Dotaz (vektor otázky je zkrácený, celý má 3 072 čísel):</p><pre id="rawReq"></pre>
+            <p class="note">Odpověď AI Search beze změn:</p><pre id="rawRes"></pre>
+          </div>
+        </details>
+      </section>
+
+      <section class="panel" aria-labelledby="eval-h" id="evalPanel" hidden>
+        <h2 id="eval-h">2 · Hodnocení otázky</h2>
+        <div id="eval"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="ans-h">
+        <div class="section-head"><h2 id="ans-h">3 · Odpověď asistenta</h2><button class="btn ghost" id="stopBtn" type="button" hidden>Zastavit</button></div>
+        <div class="answer placeholder" id="answer">Odpověď se objeví po kliknutí na „Zeptat se“. Model vidí jen úryvky nad oranžovou čarou.</div>
+        <p class="note" id="ansNote"></p>
+        <details id="promptBox" hidden>
+          <summary>Co přesně dostal model (prompt)</summary>
+          <pre id="promptJson"></pre>
+        </details>
+      </section>
+    </div>
+
+    <aside class="col">
+      <section class="panel" aria-labelledby="ch-h">
+        <div class="section-head"><h2 id="ch-h">Výzvy</h2><span class="hint" id="chCount"></span></div>
+        <div class="challenges" id="challenges"></div>
+      </section>
+      <section class="panel" aria-labelledby="tips-h">
+        <h2 id="tips-h">Pět pravidel dobré otázky</h2>
+        <ol class="tips">
+          <li>Buďte konkrétní: situace, postava, místo.</li>
+          <li>Dejte kontext: o které knize (dokumentu) mluvíte.</li>
+          <li>Použijte slova, která jsou v textu.</li>
+          <li>Jedna otázka najednou.</li>
+          <li>Řekněte, jakou odpověď chcete (krátce, v bodech).</li>
+        </ol>
+      </section>
+      <section class="panel">
+        <details>
+          <summary>Prohlédnout všechny „dokumenty“ (<span id="libCount">…</span> úryvků)</summary>
+          <div class="library" id="library"></div>
+        </details>
+      </section>
+    </aside>
+  </div>
+
+  <section class="how" aria-label="Jak cvičiště funguje">
+    <div class="panel"><h3>Index</h3><p>Každá kniha je rozdělená na krátké úryvky (převyprávění vlastními slovy) ve vlastním indexu Azure AI Search, odděleně od dokumentů projektu.</p></div>
+    <div class="panel"><h3>Fulltext</h3><p>BM25 s českým analyzérem: zvládne skloňování, ale jiné slovo než v textu nenajde.</p></div>
+    <div class="panel"><h3>Vektory</h3><p>Otázka i úryvky jsou převedené na vektory (text-embedding-3-large). Najde podobný význam, i jinými slovy.</p></div>
+    <div class="panel"><h3>Top K</h3><p>Model (gpt-5.1) dostane jen K nejlepších úryvků a odpovídá jen z nich, i když knihu zná.</p></div>
+  </section>
+
+  <footer>Texty jsou zkrácená převyprávění pro účely cvičení, ne citace z knih. Mohou obsahovat zjednodušení – i to je dobrý trénink ověřování zdrojů.</footer>
+</div>
+
+<script>
+const MODE_INFO = {
+  keyword: "<b>Fulltext (BM25)</b>: skóre podle shody slov, vzácná slova váží víc. Čísla nejsou omezená, porovnávejte jen v rámci jednoho dotazu.",
+  vector: "<b>Vektory</b>: skóre je podobnost významu (čím blíž 1, tím podobnější). Zvýrazněná slova tu nejsou – shoda slov nehraje roli.",
+  hybrid: "<b>Hybrid</b>: fulltext a vektory běží zároveň a pořadí se sloučí (RRF). Skóre jsou malá čísla kolem 0,01–0,03.",
+  hybrid_semantic: "<b>Hybrid + semantic ranker</b>: AI přeřadí kandidáty podle relevance k otázce, skóre 0–4. <span class=\"warn\">Čerpá sdílenou měsíční kvótu, používejte s rozmyslem.</span>"
+};
+
+let BOOKS = [], bookTitle = {}, bookFilter = "";
+const $ = id => document.getElementById(id);
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+function renderBooks() {
+  const box = $("books"); box.textContent = "";
+  box.append(el("span", "lbl", "Hledat v:"));
+  [{ id: "", title: "Všech knihách" }, ...BOOKS].forEach(b => {
+    const btn = el("button", "chip", b.title); btn.type = "button";
+    btn.setAttribute("aria-pressed", String(bookFilter === b.id));
+    btn.onclick = () => { bookFilter = b.id; renderBooks(); };
+    box.append(btn);
+  });
+}
+
+function renderLibrary(chunks) {
+  $("libCount").textContent = chunks.length;
+  const lib = $("library"); lib.textContent = "";
+  BOOKS.forEach(b => {
+    lib.append(el("h3", null, b.title + " · " + b.author));
+    chunks.filter(c => c.book === b.id).forEach(c => {
+      const d = el("div", "lib-item"); d.append(el("b", null, c.title), el("div", null, c.text)); lib.append(d);
+    });
+  });
+}
+
+function highlight(container, text, words) {
+  // zvýrazní slova, která Azure AI Search označil jako shodu (vše přes textContent)
+  const set = new Set(words.map(w => w.toLowerCase()));
+  text.split(/(\s+|[.,;:!?()„“"–-])/).forEach(p => {
+    if (set.size && set.has(p.toLowerCase())) container.append(el("mark", null, p));
+    else container.append(document.createTextNode(p));
+  });
+}
+
+function fmt(n) { return n == null ? "–" : Number(n).toFixed(Math.abs(n) < 0.1 ? 4 : 2); }
+
+function renderSearch(res) {
+  const hits = $("hits"); hits.textContent = "";
+  const semantic = res.mode === "hybrid + semantic" || (res.requested_mode === "hybrid_semantic" && res.mode === "hybrid_semantic");
+  const scoreOf = h => semantic && h.reranker_score != null ? h.reranker_score : h.score;
+  const max = Math.max(...res.hits.map(scoreOf).filter(x => x != null), 1e-9);
+  const inCtx = res.hits.filter(h => h.in_context).length;
+  const where = res.book ? "v knize " + (bookTitle[res.book] || res.book) : "ve všech knihách";
+  let info = "Režim: " + res.mode + " · " + where + " · model dostane " + inCtx;
+  if (res.requested_mode !== res.mode) info += " · semantic ranker nebyl dostupný (kvóta?), použit hybrid";
+  $("hitsInfo").textContent = info;
+  $("rawBox").hidden = false;
+  $("rawReq").textContent = "POST /indexes('" + res.raw_request.index + "')/docs/search\n" + JSON.stringify(res.raw_request.body, null, 2);
+  $("rawRes").textContent = JSON.stringify(res.raw_response, null, 2);
+  if (!res.hits.length) { hits.append(el("p", "empty", "Nic nenalezeno. Asistent nemá z čeho odpovědět.")); return; }
+  let cutDone = false;
+  res.hits.forEach(h => {
+    if (!h.in_context && !cutDone) { hits.append(el("div", "cut", "Pod čarou: model tyto úryvky nedostal")); cutDone = true; }
+    const box = el("div", "hit" + (h.in_context ? "" : " out"));
+    const meta = el("div", "meta");
+    meta.append(el("span", "rank", "[" + h.rank + "]"), el("span", "tag", h.book_title || ""));
+    const bar = el("span", "bar"); const fill = el("i"); fill.style.width = Math.max(4, Math.round(100 * (scoreOf(h) || 0) / max)) + "%"; bar.append(fill);
+    meta.append(bar, el("span", null, (semantic ? "reranker " : "skóre ") + fmt(scoreOf(h))));
+    const text = el("div", "text"); highlight(text, h.content, h.matched || []);
+    box.append(meta, el("div", "title", h.title), text);
+    hits.append(box);
+  });
+}
+
+function params() {
+  const q = $("q").value.trim();
+  if (!q) { $("q").focus(); return null; }
+  return { question: q, mode: $("mode").value, top_k: Number($("topk").value), book: bookFilter || null };
+}
+
+async function postJson(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) { let msg = "HTTP " + r.status; try { msg = (await r.json()).detail || msg; } catch {} throw new Error(msg); }
+  return r.json();
+}
+
+let lastSearch = null, ctl = null;
+function busy(on) { ["askBtn", "searchBtn"].forEach(id => $(id).disabled = on); }
+
+async function doSearch() {
+  const p = params(); if (!p) return;
+  busy(true); $("hitsInfo").textContent = "Hledám…";
+  try { lastSearch = await postJson("/api/trenink/search", p); renderSearch(lastSearch); evaluate(p.question, lastSearch); }
+  catch (e) { $("hitsInfo").textContent = ""; $("hits").textContent = ""; $("hits").append(el("p", "note err", "Vyhledávání selhalo: " + e.message)); }
+  finally { busy(false); }
+}
+
+async function ask() {
+  const p = params(); if (!p) return;
+  const ans = $("answer"), note = $("ansNote");
+  ans.classList.remove("placeholder"); ans.textContent = "Hledám a přemýšlím…"; note.textContent = ""; note.className = "note";
+  $("hitsInfo").textContent = "Hledám…";
+  ctl = new AbortController(); busy(true); $("stopBtn").hidden = false;
+  let text = "", started = false;
+  try {
+    const r = await fetch("/api/trenink/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(p), signal: ctl.signal });
+    if (!r.ok) { let msg = "HTTP " + r.status; try { msg = (await r.json()).detail || msg; } catch {} throw new Error(msg); }
+    const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split("\n"); buf = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const ev = JSON.parse(line);
+        if (ev.type === "meta") {
+          lastSearch = ev.search; renderSearch(ev.search);
+          $("promptBox").hidden = false; $("promptJson").textContent = (ev.prompt || []).map(m => "[" + m.role + "]\n" + m.content).join("\n\n");
+          evaluate(p.question, ev.search);           // hodnocení běží souběžně s odpovědí
+        }
+        else if (ev.type === "delta") { if (!started) { started = true; text = ""; } text += ev.text; ans.textContent = text; }
+        else if (ev.type === "error") throw new Error(ev.message);
+        else if (ev.type === "done" && lastSearch) note.textContent = "Model dostal " + lastSearch.hits.filter(h => h.in_context).length + " úryvků (top K = " + lastSearch.top_k + ").";
+      }
+    }
+    if (!started) ans.textContent = "Bez odpovědi.";
+  } catch (e) {
+    if (e.name === "AbortError") { note.textContent = "Zastaveno."; if (!started) ans.textContent = ""; }
+    else { if (!started) ans.textContent = ""; note.textContent = "Chyba: " + e.message; note.className = "note err"; }
+  } finally { busy(false); $("stopBtn").hidden = true; }
+}
+
+let evalSeq = 0;
+async function evaluate(question, search) {
+  const my = ++evalSeq;                              // starší hodnocení po novém dotazu zahodíme
+  const panel = $("evalPanel"), box = $("eval"); panel.hidden = false; box.textContent = "";
+  box.append(el("p", "note", "Hodnotím otázku…"));
+  const found = search && search.hits ? search.hits.filter(h => h.in_context).map(h => h.book_title + " – " + h.title) : [];
+  try {
+    const r = await postJson("/api/trenink/evaluate", { question, found });
+    if (my !== evalSeq) return;
+    box.textContent = "";
+    const sc = el("div", "score"); sc.append(el("b", null, r.score + "/5"), el("span", null, r.verdict)); box.append(sc);
+    const crit = el("div", "crit");
+    (r.criteria || []).forEach(c => {
+      crit.append(el("span", c.ok ? "ok" : "ko", c.ok ? "✓" : "!"));
+      const t = el("span"); t.append(el("b", null, c.rule + ": "), document.createTextNode(c.note)); crit.append(t);
+    });
+    box.append(crit);
+    if (r.better) {
+      const bt = el("div", "better"); bt.append(el("b", null, "Zkuste: "), document.createTextNode(r.better));
+      const use = el("button", "btn ghost", "Zeptat se touto otázkou"); use.type = "button";
+      use.onclick = () => { $("q").value = r.better; ask(); };
+      box.append(bt, use);
+    }
+  } catch (e) { if (my !== evalSeq) return; box.textContent = ""; box.append(el("p", "note err", "Hodnocení selhalo: " + e.message)); }
+}
+
+const CHALLENGES = [
+  { kind: "Rozcvička", task: "Zjistěte, jak se jmenuje mladší sestra pana Darcyho.", hint: "Stačí jméno postavy a slovo „sestra“. Všimněte si, který úryvek je na prvním místě a že ho model cituje." },
+  { kind: "Přezdívka", task: "Zeptejte se „Kdo je Lizzy?“ s Fulltextem, pak s Vektory.", hint: "Slovo „Lizzy“ v textech není, fulltext nenajde nic užitečného. Vektory mohou přezdívku spojit s Elizabeth. Poučení: používejte jména a pojmy z dokumentů." },
+  { kind: "Jiná slova", task: "Zeptejte se „Kdo se postavil démonovi v podzemí?“ s Fulltextem, pak s Vektory a Hybridem.", hint: "V textu je „balrog“ a „doly Morie“. Fulltext tápe, vektory hledají význam. Hybrid kombinuje obojí, proto je výchozí." },
+  { kind: "Nejednoznačnost", task: "Zeptejte se jen „Kdo je sluha?“ ve všech knihách.", hint: "Sluha je v Saturninovi, ale zahradník Sam v Pánu prstenů je podobná role. Upřesněte otázku nebo filtrujte jen jednu knihu." },
+  { kind: "Mimo dokumenty", task: "Zjistěte, kdo hrál Saturnina ve filmu.", hint: "Informace v dokumentech není. Dobrý asistent řekne „nevím“, i když to model ze svých znalostí ví. Přesně tak to má být." },
+  { kind: "Top K", task: "Zeptejte se „Vypiš všechny postavy ze všech knih.“", hint: "Model dostane jen K úryvků, seznam nebude úplný. Na „všechny“ a „kolik“ se RAG nehodí. Porovnejte top K 3 a 8." },
+  { kind: "Rozdělená informace", task: "Zjistěte, proč malý princ opustil svou planetu a jak se nakonec vrátil.", hint: "Odpověď je ve dvou úryvcích (Růže, Návrat domů). S top K = 3 se jeden může ztratit. Zkuste se ptát po částech." },
+  { kind: "Formulace", task: "Zeptejte se, co liška naučila malého prince, a chtějte odpověď ve třech bodech.", hint: "Pravidlo 5: řekněte, v jaké podobě chcete odpověď. Podívejte se, jak se změní hodnocení otázky." },
+  { kind: "Ověř citaci", task: "Zeptejte se „Kdo jako první požádal Elizabeth o ruku?“ a otevřete citované úryvky.", hint: "Úryvky říkají, že ji žádal Collins i Darcy, ale ne, kdo byl dřív. Správná odpověď je „z podkladů to nelze určit“. Pokud model pořadí přesto uvede, vzal ho z vlastní paměti – citace tvrzení nepotvrzuje." },
+  { kind: "Filtr", task: "Zjistěte, kdo je teta Kateřina – nejdřív přepněte filtr na Saturnin.", hint: "Filtr podle dokumentu (metadata) zúží hledání a odstraní šum z ostatních knih." },
+  { kind: "Reranker", task: "Zeptejte se „Kdo zradil Froda a Sama?“ s Hybridem, pak jednou se semantic rankerem.", hint: "Porovnejte pořadí úryvků. Reranker čte otázku a úryvek spolu a často posune nahoru ten správný. Čerpá ale kvótu, proto jen jednou." }
+];
+const DONE_KEY = "rag-trenink-done";
+function loadDone() { try { return new Set(JSON.parse(localStorage.getItem(DONE_KEY) || "[]")); } catch { return new Set(); } }
+function saveDone(s) { try { localStorage.setItem(DONE_KEY, JSON.stringify([...s])); } catch {} }
+function renderChallenges() {
+  const done = loadDone(); const box = $("challenges"); box.textContent = "";
+  CHALLENGES.forEach((c, i) => {
+    const d = el("div", "ch" + (done.has(i) ? " done" : ""));
+    const row = el("div", "row");
+    const cb = document.createElement("input"); cb.type = "checkbox"; cb.id = "ch" + i; cb.checked = done.has(i);
+    cb.onchange = () => { const s = loadDone(); cb.checked ? s.add(i) : s.delete(i); saveDone(s); renderChallenges(); };
+    const txt = el("div"); const lab = el("label", "task", c.task); lab.htmlFor = "ch" + i;
+    txt.append(el("div", "kind", c.kind), lab);
+    row.append(cb, txt);
+    const det = document.createElement("details"); det.append(el("summary", null, "Na co se zaměřit"), el("p", null, c.hint));
+    d.append(row, det); box.append(d);
+  });
+  $("chCount").textContent = done.size + " / " + CHALLENGES.length + " splněno";
+}
+
+function showModeInfo() { $("modeInfo").innerHTML = MODE_INFO[$("mode").value]; } // statický text z této stránky
+
+async function init() {
+  renderChallenges();
+  try {
+    const r = await fetch("/api/trenink/books"); const data = await r.json();
+    BOOKS = data.books; bookTitle = Object.fromEntries(BOOKS.map(b => [b.id, b.title]));
+    if (data.default_mode) $("mode").value = data.default_mode;
+    renderBooks(); renderLibrary(data.chunks);
+  } catch { $("books").append(el("span", "note err", "Nepodařilo se načíst seznam knih.")); }
+  showModeInfo();
+}
+
+$("askBtn").onclick = ask;
+$("searchBtn").onclick = doSearch;
+$("stopBtn").onclick = () => ctl?.abort();
+$("mode").onchange = showModeInfo;
+$("q").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } });
+init();
+</script>
+</body>
+</html>

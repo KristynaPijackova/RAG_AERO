@@ -1,0 +1,12 @@
+{
+  "retrieval_only": true,
+  "judges": ["correctness", "groundedness"],
+  "chunking": [
+    {"strategy": "fixed", "size": 2000, "overlap": 300, "enrich": "title"},
+    {"strategy": "fixed", "size": 1000, "overlap": 150, "enrich": "title"}
+  ],
+  "search": [
+    {"mode": "hybrid", "top_k": 3},
+    {"mode": "hybrid", "top_k": 3, "neighbors": 1}
+  ]
+}

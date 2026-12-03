@@ -1,0 +1,1146 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAG chatbot – hackathon</title>
+<style>
+  /* Vzhled ve stylu chatovacích aplikací: boční panel (dokumenty + nastavení), konverzace v centrovaném
+     sloupci, odpovědi asistenta bez bubliny, otázky jako šedá bublina vpravo, zaoblený vstup dole. */
+  :root {
+    --bg: #ffffff; --side: #f9f9f8; --panel: #ffffff; --hover: #efefed; --text: #1f1f1e; --muted: #6b6b68;
+    --border: #e5e5e2; --bubble: #f2f2f0; --accent: #0b6bcb; --accent-soft: #e8f1fb; --btn: #1f1f1e; --btn-text: #ffffff;
+    --error: #b3261e; --ok: #1a7f37; --warn: #9a6700; --shadow: 0 1px 2px rgba(0,0,0,.05), 0 4px 16px rgba(0,0,0,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #212121; --side: #171717; --panel: #2a2a2a; --hover: #2f2f2f; --text: #ececec; --muted: #a3a3a3;
+      --border: #383838; --bubble: #303030; --accent: #6cb0f5; --accent-soft: #1f2e40; --btn: #ececec; --btn-text: #171717;
+      --error: #ff8a80; --ok: #56d364; --warn: #e3b341; --shadow: 0 1px 2px rgba(0,0,0,.3), 0 4px 16px rgba(0,0,0,.35); }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; font: 15px/1.6 "Segoe UI", system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+  .app { display: grid; grid-template-columns: 290px 1fr; height: 100vh; height: 100dvh; }
+
+  /* --- Boční panel --- */
+  aside { background: var(--side); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+  .side-top { padding: 14px 12px 8px; display: flex; flex-direction: column; gap: 10px; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 0 4px; }
+  .logo { width: 30px; height: 30px; border-radius: 8px; background: var(--btn); color: var(--btn-text); display: grid; place-items: center;
+    font-weight: 700; font-size: 14px; flex: none; }
+  .brand h1 { font-size: 15px; margin: 0; line-height: 1.2; }
+  .brand .sub { font-size: 12px; color: var(--muted); }
+  .newchat { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px;
+    background: var(--panel); cursor: pointer; font-weight: 600; font-size: 14px; }
+  .newchat:hover { background: var(--hover); }
+  .side-scroll { flex: 1; overflow-y: auto; padding: 4px 12px 12px; min-height: 0; }
+  .side-section { margin-top: 14px; }
+  .side-title { font-size: 12px; font-weight: 600; color: var(--muted); padding: 0 4px; margin: 0 0 6px; display: flex; justify-content: space-between; align-items: center; }
+  .drop { display: flex; align-items: center; justify-content: center; gap: 8px; border: 1.5px dashed var(--border); border-radius: 10px;
+    padding: 12px; text-align: center; color: var(--muted); cursor: pointer; transition: .15s; font-size: 13px; }
+  .drop.over, .drop:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+  .drop input { display: none; }
+  .side-link { font-weight: 600; font-size: 12px; color: var(--accent); }
+  input.full { width: 100%; margin-top: 8px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); font-size: 13px; }
+  .status { font-size: 12.5px; margin-top: 6px; white-space: pre-line; color: var(--muted); }
+  .status.err { color: var(--error); }
+  ul.docs { list-style: none; margin: 0; padding: 0; }
+  ul.docs li { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-radius: 8px; font-size: 13.5px; }
+  ul.docs li:hover { background: var(--hover); }
+  ul.docs li span.name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  ul.docs li small { color: var(--muted); font-size: 12px; flex: none; }
+  ul.docs button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 13px; padding: 2px 4px; border-radius: 6px;
+    opacity: 0; transition: opacity .15s; }
+  ul.docs li:hover button, ul.docs button:focus-visible { opacity: 1; }
+  ul.docs button:hover { background: var(--border); color: var(--text); }
+  @media (hover: none) { ul.docs button { opacity: 1; } }
+  ul.docs button[data-name]:hover { color: var(--error); }
+  details.group { border-top: 1px solid var(--border); padding: 4px 0; }
+  details.group > summary { list-style: none; cursor: pointer; padding: 8px 4px; font-size: 13.5px; font-weight: 600; border-radius: 8px;
+    display: flex; justify-content: space-between; align-items: center; }
+  details.group > summary::-webkit-details-marker { display: none; }
+  details.group > summary::after { content: "›"; color: var(--muted); transition: transform .15s; font-size: 16px; }
+  details.group[open] > summary::after { transform: rotate(90deg); }
+  details.group > summary:hover { background: var(--hover); }
+  .field { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 4px; font-size: 13.5px; }
+  .field label { color: var(--text); }
+  .field select, .field input[type=number], .field input[type=text] {
+    padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); font-size: 13px; }
+  .field select { max-width: 150px; } .field input[type=number] { width: 84px; }
+  .check { display: flex; align-items: center; gap: 8px; margin: 6px 4px; font-size: 13.5px; }
+  details.adv { margin: 4px 4px; font-size: 13.5px; }
+  details.adv summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 4px 0; }
+  .hint { color: var(--muted); font-size: 12px; margin: 2px 4px 6px; }
+  button.secondary { width: calc(100% - 8px); margin: 8px 4px 0; padding: 8px; border: 1px solid var(--border); border-radius: 10px;
+    background: var(--panel); font-weight: 600; cursor: pointer; font-size: 13.5px; }
+  button.secondary:hover { background: var(--hover); }
+  button.secondary:disabled { opacity: .5; cursor: default; }
+  .side-foot { border-top: 1px solid var(--border); padding: 10px 16px 12px; font-size: 12.5px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+  .side-foot nav { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+  .side-foot a { color: var(--muted); } .side-foot a:hover { color: var(--text); }
+
+  /* --- Hlavní část --- */
+  main { display: flex; flex-direction: column; height: 100vh; height: 100dvh; min-width: 0; position: relative; }
+  .topbar { display: flex; align-items: center; gap: 10px; padding: 10px 16px; min-height: 52px; }
+  .topbar .menu { display: none; border: 0; background: none; cursor: pointer; font-size: 20px; padding: 4px 8px; border-radius: 8px; }
+  .topbar .menu:hover { background: var(--hover); }
+  .topbar .title { font-weight: 600; font-size: 15px; }
+  .pill { font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; white-space: nowrap; }
+  #messages { flex: 1; overflow-y: auto; padding: 8px 16px 24px; }
+  .thread { max-width: 768px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+  .msg { overflow-wrap: anywhere; position: relative; }
+  .msg.user { align-self: flex-end; max-width: 80%; background: var(--bubble); padding: 10px 16px; border-radius: 20px; }
+  .msg.bot { padding-left: 44px; min-height: 32px; }
+  .msg.bot::before { content: "✦"; position: absolute; left: 0; top: 0; width: 30px; height: 30px; border-radius: 50%;
+    border: 1px solid var(--border); display: grid; place-items: center; font-size: 14px; color: var(--accent); background: var(--panel); }
+  .msg.error { padding: 10px 14px 10px 44px; border-radius: 12px; color: var(--error); background: color-mix(in srgb, var(--error) 8%, transparent); }
+  .msg.error::before { content: "!"; position: absolute; left: 8px; top: 8px; width: 26px; height: 26px; border-radius: 50%;
+    display: grid; place-items: center; font-weight: 700; border: 1px solid currentColor; }
+  .msg p { margin: 0 0 10px; } .msg p:last-child { margin-bottom: 0; }
+  .msg ul { margin: 4px 0 10px; padding-left: 22px; } .msg li { margin: 2px 0; }
+  .cite { display: inline-block; background: var(--accent-soft); color: var(--accent); border-radius: 6px; padding: 0 6px;
+    font-size: 11.5px; font-weight: 600; cursor: pointer; vertical-align: 1px; line-height: 1.6; }
+  .cite:hover { filter: brightness(.95); }
+  .typing { display: inline-flex; gap: 4px; padding: 10px 0; }
+  .typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); animation: blink 1.2s infinite ease-in-out; }
+  .typing i:nth-child(2) { animation-delay: .15s; } .typing i:nth-child(3) { animation-delay: .3s; }
+  @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-2px); } }
+  .typing-label { color: var(--muted); font-size: 13px; margin-left: 8px; }
+
+  details.sources { margin-top: 12px; font-size: 13px; color: var(--muted); }
+  details.sources > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px;
+    border: 1px solid var(--border); border-radius: 999px; }
+  details.sources > summary::-webkit-details-marker { display: none; }
+  details.sources > summary:hover { background: var(--hover); color: var(--text); }
+  details.sources[open] > summary { margin-bottom: 6px; }
+  .src-doc { margin: 12px 0 4px; color: var(--text); display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .src-doc .letter { display: inline-grid; place-items: center; min-width: 20px; height: 20px; background: var(--accent); color: #fff;
+    border-radius: 6px; font-weight: 700; font-size: 12px; }
+  .src-doc small { color: var(--muted); }
+  .src { border: 1px solid var(--border); padding: 8px 12px; margin: 6px 0 6px 26px; background: var(--panel); border-radius: 10px; line-height: 1.5; }
+  .src b { color: var(--text); }
+  .scope-btn { border: 1px solid var(--border); background: var(--panel); color: var(--accent); border-radius: 999px;
+    padding: 1px 10px; font-size: 12px; cursor: pointer; }
+  .scope-btn:hover { background: var(--accent-soft); }
+  .acheck { margin-top: 12px; font-size: 13px; padding: 6px 12px; border-radius: 10px; background: var(--bubble); }
+  .acheck.ok { color: var(--ok); } .acheck.problems { color: var(--warn); } .acheck.error, .acheck.pending { color: var(--muted); }
+  .acheck summary { cursor: pointer; } .acheck ul { margin: 6px 0 4px 18px; padding: 0; }
+  .acheck .orig { white-space: pre-wrap; border-left: 3px solid var(--muted); padding-left: 8px; margin-top: 6px; }
+  details.debug { margin-top: 8px; font-size: 12px; color: var(--muted); }
+  details.debug pre { white-space: pre-wrap; max-height: 360px; overflow: auto; background: var(--bubble); padding: 10px;
+    border-radius: 10px; color: var(--text); }
+  .fb { margin-top: 10px; display: flex; gap: 2px; align-items: center; font-size: 12px; color: var(--muted); }
+  .fb button { border: 0; background: none; border-radius: 8px; cursor: pointer; padding: 4px 7px; font-size: 14px; color: var(--muted);
+    display: inline-grid; place-items: center; }
+  .fb button:hover { background: var(--hover); color: var(--text); }
+  .fb button.on { background: var(--accent-soft); color: var(--accent); }
+  .fb svg { width: 16px; height: 16px; }
+  .scoped-note { display: block; font-size: 12px; opacity: .75; margin-top: 4px; }
+
+  /* Úvodní obrazovka */
+  .empty { max-width: 680px; margin: 12vh auto 0; text-align: center; }
+  .empty h2 { font-size: 28px; font-weight: 600; margin: 0 0 8px; letter-spacing: -.01em; }
+  .empty p { color: var(--muted); margin: 0 0 24px; }
+  .suggest { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; text-align: left; }
+  .suggest button { border: 1px solid var(--border); background: var(--panel); border-radius: 14px; padding: 12px 14px; cursor: pointer;
+    font-size: 14px; line-height: 1.4; }
+  .suggest button small { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+  .suggest button:hover { background: var(--hover); }
+
+  /* Vstup */
+  .composer-wrap { padding: 0 16px 14px; }
+  #scope { display: none; align-items: center; gap: 8px; max-width: 768px; margin: 0 auto 8px; padding: 6px 8px 6px 12px;
+    border: 1px solid var(--border); border-radius: 999px; background: var(--accent-soft); font-size: 13px; width: fit-content; }
+  #scope.on { display: flex; }
+  #scope b { overflow-wrap: anywhere; }
+  #scope button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 14px; border-radius: 50%; width: 22px; height: 22px; }
+  #scope button:hover { background: var(--hover); color: var(--error); }
+  form { max-width: 768px; margin: 0 auto; display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 18px;
+    border: 1px solid var(--border); border-radius: 26px; background: var(--panel); box-shadow: var(--shadow); }
+  form:focus-within { border-color: color-mix(in srgb, var(--text) 25%, var(--border)); }
+  textarea { flex: 1; resize: none; border: 0; outline: none; background: transparent; padding: 8px 0; max-height: 200px;
+    line-height: 1.5; min-height: 24px; }
+  textarea::placeholder { color: var(--muted); }
+  button.send { width: 36px; height: 36px; flex: none; border: 0; border-radius: 50%; background: var(--btn); color: var(--btn-text);
+    cursor: pointer; display: grid; place-items: center; }
+  button.send svg { width: 18px; height: 18px; }
+  button.send:disabled { opacity: .3; cursor: default; }
+  .disclaimer { text-align: center; font-size: 12px; color: var(--muted); margin: 8px auto 0; max-width: 768px; }
+  .backdrop { display: none; }
+  ul.convs { list-style: none; margin: 0; padding: 0; }
+  ul.convs li { display: flex; align-items: center; gap: 4px; border-radius: 8px; }
+  ul.convs li:hover, ul.convs li.active { background: var(--hover); }
+  ul.convs li button.open { flex: 1; min-width: 0; text-align: left; border: 0; background: none; cursor: pointer; padding: 7px 8px;
+    font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  ul.convs li button.open small { color: var(--muted); font-size: 11.5px; margin-left: 4px; }
+  ul.convs li button.del { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 2px 6px; border-radius: 6px;
+    opacity: 0; font-size: 12px; }
+  ul.convs li:hover button.del, ul.convs li button.del:focus-visible { opacity: 1; }
+  ul.convs li button.del:hover { color: var(--error); background: var(--border); }
+  @media (hover: none) { ul.convs li button.del { opacity: 1; } }
+  .convs-empty { font-size: 12.5px; color: var(--muted); padding: 2px 8px; }
+  .side-menu { display: flex; flex-direction: column; gap: 2px; margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
+  .side-menu button { display: flex; align-items: center; gap: 10px; border: 0; background: none; cursor: pointer; text-align: left;
+    padding: 8px; border-radius: 8px; font-size: 14px; }
+  .side-menu button:hover { background: var(--hover); }
+  .side-menu button span, .suggest .ico { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%;
+    border: 1px solid var(--border); font-size: 12px; font-weight: 700; color: var(--muted); flex: none; }
+  .suggest .ico { width: 28px; height: 28px; font-size: 14px; margin-bottom: 6px; color: var(--accent); }
+  .topbar .spacer { flex: 1; }
+  button.pill { background: none; cursor: pointer; } button.pill:hover { background: var(--hover); color: var(--text); }
+  .icon-btn { border: 1px solid var(--border); background: none; border-radius: 50%; width: 32px; height: 32px; cursor: pointer;
+    font-size: 14px; font-weight: 700; color: var(--muted); display: grid; place-items: center; }
+  .icon-btn:hover { background: var(--hover); color: var(--text); }
+
+  /* Okna (dialog): nastavení, nápověda */
+  dialog.dlg { border: 1px solid var(--border); border-radius: 16px; padding: 0; width: min(640px, calc(100vw - 32px));
+    max-height: min(86vh, 900px); background: var(--bg); color: var(--text); box-shadow: 0 20px 60px rgba(0,0,0,.25); }
+  dialog.dlg.wide { width: min(900px, calc(100vw - 32px)); }
+  dialog.dlg[open] { display: flex; flex-direction: column; }
+  dialog.dlg::backdrop { background: rgba(0,0,0,.4); }
+  .dlg-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px 12px; border-bottom: 1px solid var(--border); }
+  .dlg-head h2 { margin: 0; font-size: 18px; }
+  .dlg-close { border: 0; background: none; cursor: pointer; font-size: 16px; color: var(--muted); width: 32px; height: 32px; border-radius: 50%; }
+  .dlg-close:hover { background: var(--hover); color: var(--text); }
+  .dlg-body { padding: 16px 20px; overflow-y: auto; }
+  .dlg-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--border); }
+  .dlg-foot .primary { margin-left: auto; }
+  button.primary { border: 0; background: var(--btn); color: var(--btn-text); border-radius: 999px; padding: 8px 18px; font-weight: 600; cursor: pointer; }
+  button.link { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 4px 0; font-size: 14px; }
+  button.link.inline { padding: 0; font-size: inherit; }
+  button.link:hover { text-decoration: underline; }
+  .settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 28px; }
+  .set-col h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 4px 4px 8px; }
+  .set-col .field select { max-width: 190px; }
+  .prose { font-size: 14.5px; line-height: 1.6; }
+  .prose p { margin: 0 0 10px; } .prose h3 { font-size: 15px; margin: 18px 0 6px; }
+  .prose ul { margin: 0 0 10px; padding-left: 20px; } .prose li { margin: 3px 0; }
+  .prose .hint { margin: 6px 0 10px; font-size: 13px; }
+  table.cmp { width: 100%; border-collapse: separate; border-spacing: 0 6px; font-size: 14px; margin: 4px 0 6px; }
+  table.cmp th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 0 10px; }
+  table.cmp td { padding: 8px 10px; vertical-align: top; width: 50%; }
+  table.cmp td.bad { background: color-mix(in srgb, var(--error) 7%, transparent); border-radius: 10px 0 0 10px; color: var(--muted); }
+  table.cmp td.bad::before { content: "✕ "; color: var(--error); font-weight: 700; }
+  table.cmp td.good { background: color-mix(in srgb, var(--ok) 9%, transparent); border-radius: 0 10px 10px 0; }
+  table.cmp td.good::before { content: "✓ "; color: var(--ok); font-weight: 700; }
+  ol.flow { list-style: none; padding: 0; margin: 14px 0; display: flex; flex-direction: column; gap: 10px; }
+  ol.flow li { display: flex; gap: 12px; align-items: flex-start; background: var(--bubble); border-radius: 12px; padding: 12px 14px; }
+  ol.flow .step { flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff; display: grid;
+    place-items: center; font-weight: 700; font-size: 13px; }
+
+
+  /* --- Náhled dokumentu (panel vpravo, na mobilu přes celou obrazovku) --- */
+  .app.viewer-open { grid-template-columns: 290px minmax(360px, 1fr) minmax(420px, 48%); }
+  #viewer { display: none; flex-direction: column; border-left: 1px solid var(--border); background: var(--side); min-width: 0; height: 100vh; height: 100dvh; }
+  .app.viewer-open #viewer { display: flex; }
+  .v-head { display: flex; align-items: center; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--bg); }
+  .v-title { flex: 1; min-width: 0; font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .v-title small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
+  .v-btn { border: 1px solid var(--border); background: var(--panel); border-radius: 8px; height: 30px; min-width: 30px; padding: 0 8px;
+    cursor: pointer; font-size: 13px; display: inline-grid; place-items: center; color: var(--text); text-decoration: none; }
+  .v-btn:hover { background: var(--hover); text-decoration: none; }
+  .v-btn:disabled { opacity: .4; cursor: default; }
+  .v-nav { display: flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+  .v-legend { padding: 6px 14px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--border); background: var(--bg); }
+  .v-legend i { display: inline-block; width: 12px; height: 10px; border-radius: 2px; background: rgba(255, 196, 0, .55); vertical-align: -1px; margin-right: 4px; }
+  #vBody { flex: 1; overflow: auto; padding: 14px; position: relative; }
+  .v-page { position: relative; margin: 0 auto 14px; background: #fff; box-shadow: var(--shadow); border-radius: 4px; }
+  .v-page canvas { display: block; border-radius: 4px; }
+  .v-page .pno { position: absolute; right: 8px; bottom: 6px; font-size: 11px; color: #888; background: rgba(255,255,255,.85); padding: 0 6px; border-radius: 4px; z-index: 3; }
+  .textLayer { position: absolute; inset: 0; overflow: hidden; line-height: 1; text-align: initial; transform-origin: 0 0; z-index: 2; }
+  .textLayer span, .textLayer br { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; }
+  .textLayer ::selection { background: rgba(0, 100, 255, .25); }
+  .textLayer span.hl { background: rgba(255, 196, 0, .45); border-radius: 2px; }
+  .textLayer span.hl.cur { background: rgba(255, 140, 0, .55); }
+  .v-text { background: var(--bg); color: var(--text); padding: 18px 22px 28px; font-size: 14px; line-height: 1.6; }
+  .v-text .ln { display: block; white-space: pre-wrap; min-height: 1em; }
+  .v-text .ln.h { font-weight: 700; margin-top: 10px; }
+  .v-text .ln.hl { background: rgba(255, 196, 0, .35); border-radius: 3px; }
+  .v-text .ln.hl.cur { background: rgba(255, 140, 0, .45); }
+  .v-text .pno { position: static; display: block; font-size: 11px; color: var(--muted); margin-bottom: 8px; background: none; }
+  .v-msg { color: var(--muted); font-size: 14px; padding: 24px; text-align: center; }
+  .src-actions { display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+  .view-btn { border: 1px solid var(--border); background: var(--panel); color: var(--accent); border-radius: 999px; padding: 1px 10px; font-size: 12px; cursor: pointer; }
+  .view-btn:hover { background: var(--accent-soft); }
+  @media (max-width: 1100px) {
+    .app.viewer-open { grid-template-columns: 290px 1fr; }
+    #viewer { position: fixed; inset: 0 0 0 auto; width: min(640px, 100vw); z-index: 30; box-shadow: var(--shadow); }
+  }
+  @media (max-width: 860px) {
+    .app.viewer-open { grid-template-columns: 1fr; }
+    #viewer { width: 100vw; }
+  }
+
+  @media (max-width: 860px) {
+    .app { grid-template-columns: 1fr; }
+    aside { position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); z-index: 20; transform: translateX(-100%);
+      transition: transform .2s ease; box-shadow: var(--shadow); }
+    .app.side-open aside { transform: none; }
+    .app.side-open .backdrop { display: block; position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 10; }
+    .topbar .menu { display: block; }
+    .suggest { grid-template-columns: 1fr; }
+    .settings-grid { grid-template-columns: 1fr; }
+    dialog.dlg, dialog.dlg.wide { width: 100vw; max-width: 100vw; max-height: 92vh; margin: auto 0 0; border-radius: 16px 16px 0 0; }
+    .topbar .icon-btn[data-open="helpDlg"] { display: none; }
+    .empty { margin-top: 6vh; } .empty h2 { font-size: 23px; }
+    .msg.user { max-width: 90%; }
+    .disclaimer .kbd { display: none; }
+    .msg.bot { padding-left: 0; padding-top: 38px; } .msg.bot::before { top: 0; }
+  }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <aside id="side" aria-label="Dokumenty a nastavení">
+    <div class="side-top">
+      <div class="brand"><div class="logo" aria-hidden="true">LP</div>
+        <div><h1>RAG chatbot</h1><div class="sub" id="who">Azure OpenAI + AI Search</div></div></div>
+      <button type="button" class="newchat" id="newChat"><span aria-hidden="true">＋</span> Nový chat</button>
+    </div>
+    <div class="side-scroll">
+      <div class="side-section">
+        <p class="side-title"><span>Konverzace</span><small id="histInfo" title=""></small></p>
+        <ul class="convs" id="convs"><li class="convs-empty">Načítám…</li></ul>
+      </div>
+      <div class="side-section">
+        <p class="side-title"><span>Dokumenty</span><a href="/dokumenty" class="side-link" title="Nahrát a spravovat dokumenty">＋ Nahrát / spravovat</a></p>
+        <ul class="docs" id="docs"><li><small>Načítám…</small></li></ul>
+      </div>
+
+      <nav class="side-menu" aria-label="Nápověda a nastavení">
+        <button type="button" data-open="settingsDlg"><span aria-hidden="true">⚙</span> Nastavení</button>
+        <button type="button" data-open="helpDlg"><span aria-hidden="true">?</span> Jak se ptát</button>
+        <button type="button" data-open="ragDlg"><span aria-hidden="true">i</span> Co je RAG?</button>
+      </nav>
+    </div>
+    <div class="side-foot">
+      <nav><a href="/dokumenty">Dokumenty</a><a href="/chunking">Porovnat chunking</a><a href="/nahled">Co je v AI Search</a><a href="/trenink">Trénink otázek</a></nav>
+    </div>
+  </aside>
+  <div class="backdrop" id="backdrop"></div>
+
+  <main>
+    <header class="topbar">
+      <button type="button" class="menu" id="menuBtn" aria-label="Otevřít panel s dokumenty" aria-expanded="false">☰</button>
+      <span class="title">RAG chatbot</span>
+      <button type="button" class="pill" id="modePill" data-open="settingsDlg" title="Režim vyhledávání – kliknutím otevřete nastavení"></button>
+      <span class="spacer"></span>
+      <button type="button" class="icon-btn" data-open="helpDlg" title="Jak se ptát" aria-label="Jak se ptát">?</button>
+      <button type="button" class="icon-btn" data-open="settingsDlg" title="Nastavení" aria-label="Nastavení">⚙</button>
+    </header>
+    <div id="messages">
+      <div class="thread" id="thread">
+        <div class="empty" id="empty">
+          <h2>Na co se chcete zeptat?</h2>
+          <p>Odpověď vychází jen z nahraných dokumentů a u každého tvrzení je odkaz na zdroj.</p>
+          <div class="suggest" id="suggest">
+            <button type="button" data-open="helpDlg"><span class="ico" aria-hidden="true">?</span>Jak se ptát<small>Jaké otázky fungují a co chatbot neumí</small></button>
+            <button type="button" data-open="ragDlg"><span class="ico" aria-hidden="true">i</span>Co je RAG?<small>Jak chatbot hledá v dokumentech a odpovídá</small></button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="composer-wrap">
+      <div id="scope" role="status">🔎 Jen v dokumentu <b id="scopeName"></b>
+        <button type="button" id="scopeClear" title="Hledat znovu ve všech dokumentech" aria-label="Hledat ve všech dokumentech">✕</button></div>
+      <form id="form">
+        <textarea id="q" rows="1" placeholder="Zeptejte se na cokoli z dokumentů…" aria-label="Otázka"></textarea>
+        <button class="send" id="send" aria-label="Odeslat" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+        </button>
+      </form>
+      <p class="disclaimer">Odpovědi generuje umělá inteligence (Azure OpenAI) jen z nahraných dokumentů a mohou obsahovat chyby. Důležité informace ověřte ve zdroji.<span class="kbd"> Enter = odeslat, Shift+Enter = nový řádek.</span></p>
+    </div>
+  </main>
+
+  <section id="viewer" aria-label="Náhled dokumentu">
+    <div class="v-head">
+      <div class="v-title"><span id="vName"></span><small id="vInfo"></small></div>
+      <div class="v-nav" id="vNav">
+        <button type="button" class="v-btn" id="vPrev" title="Předchozí zvýrazněný úryvek" aria-label="Předchozí úryvek">‹</button>
+        <span id="vPos"></span>
+        <button type="button" class="v-btn" id="vNext" title="Další zvýrazněný úryvek" aria-label="Další úryvek">›</button>
+      </div>
+      <a class="v-btn" id="vOpen" target="_blank" rel="noopener" title="Otevřít originál v nové záložce" aria-label="Otevřít originál">↗</a>
+      <button type="button" class="v-btn" id="vClose" title="Zavřít náhled" aria-label="Zavřít náhled">✕</button>
+    </div>
+    <div class="v-legend" id="vLegend"></div>
+    <div id="vBody"></div>
+  </section>
+</div>
+
+<dialog class="dlg wide" id="settingsDlg" aria-labelledby="settingsTitle">
+  <div class="dlg-head"><h2 id="settingsTitle">Nastavení</h2>
+    <button type="button" class="dlg-close" data-close aria-label="Zavřít">✕</button></div>
+  <div class="dlg-body settings-grid">
+      <section class="set-col" aria-labelledby="hSearch">
+        <h3 id="hSearch">Vyhledávání</h3>
+        <div class="field"><label for="mode">Režim</label>
+          <select id="mode">
+            <option value="hybrid_semantic">hybrid + semantic</option>
+            <option value="hybrid">hybrid</option>
+            <option value="vector">jen vektor</option>
+            <option value="keyword">jen fulltext</option>
+          </select></div>
+        <div class="field"><label for="topk">Počet úryvků</label><input type="number" id="topk" min="1" max="50"></div>
+        <div class="field"><label for="docType">Typ dokumentu</label>
+          <select id="docType"><option value="">všechny</option></select></div>
+        <details class="adv" open><summary>Pokročilé</summary>
+          <div class="field" title="off = předchozí otázka se přidá k dotazu; llm = model otázku přeformuluje na samostatnou; multi = víc formulací sloučených přes RRF">
+            <label for="rewrite">Přeformulovat dotaz</label>
+            <select id="rewrite"><option value="off">ne</option><option value="llm">ano (LLM)</option><option value="multi">víc variant + RRF</option></select></div>
+          <div class="field" title="Váha vektorové části v hybridu: 1 = rovnocenné s fulltextem, 2 = vektor dvakrát důležitější">
+            <label for="vweight">Váha vektoru</label><input type="number" id="vweight" min="0.1" max="10" step="0.1"></div>
+          <div class="field" title="Úryvky se skóre semantic rerankeru (0–4) pod prahem model nedostane. 0 = vypnuto. Jen u hybrid + semantic.">
+            <label for="minscore">Min. skóre rerankeru</label><input type="number" id="minscore" min="0" max="4" step="0.5"></div>
+          <label class="check" title="Když nalezený úsek odkazuje na jiný článek nebo § téže směrnice („podle § 6“), přidá se do kontextu. Funguje s chunkingem podle článků.">
+            <input type="checkbox" id="expandRefs"> Dohledat odkazované články (§, čl.)</label>
+          <div class="field" title="K prvním nalezeným úsekům přidat sousední úseky téhož dokumentu (pokračování textu uříznutého na hranici úseku).">
+            <label for="neighbors">Sousední úseky</label>
+            <select id="neighbors"><option value="0">ne</option><option value="1">±1</option><option value="2">±2</option></select></div>
+          <label class="check" title="Vyhledá širší výběr kandidátů a chat model je seřadí podle toho, zda odpovídají na otázku (0–3). Nesouvisející vyřadí. Jedno volání modelu navíc.">
+            <input type="checkbox" id="llmRerank"> Přeřadit výsledky jazykovým modelem (LLM rerank)</label>
+          <div class="field" title="Po vygenerování chat model ověří, že tvrzení v odpovědi jsou v úryvcích a citace [n] sedí. Označit = jen upozorní; Opravit = tvrzení bez opory odstraní/opraví (původní znění zůstane v detailu). 1–2 volání modelu navíc.">
+            <label for="answerCheck">Kontrola odpovědi</label>
+            <select id="answerCheck"><option value="off">ne</option><option value="flag">označit</option><option value="fix">opravit</option></select></div>
+        </details>
+        <label class="check"><input type="checkbox" id="stream" checked> Průběžná odpověď (streaming)</label>
+        <label class="check"><input type="checkbox" id="debug"> Debug: úryvky a prompt</label>
+      </section>
+
+      <section class="set-col" aria-labelledby="hChunk">
+        <h3 id="hChunk">Chunking</h3>
+        <p class="hint">Platí pro nově nahrané dokumenty a pro přeindexování.</p>
+        <div class="field"><label for="strategy">Strategie</label>
+          <select id="strategy"><option value="fixed">pevná délka</option><option value="headings">podle nadpisů</option></select></div>
+        <p class="hint" id="strategyHint"></p>
+        <div class="field"><label for="size" id="sizeLabel">Délka úseku (znaky)</label><input type="number" id="size" min="50" max="8000" step="50"></div>
+        <div class="field"><label for="overlap" id="overlapLabel">Překryv (znaky)</label><input type="number" id="overlap" min="0" max="2000" step="10"></div>
+        <div class="field" title="Co se přidá k úseku před embeddingem: název dokumentu a nadpisy, nebo kontext napsaný modelem (dražší)">
+          <label for="enrich">Obohacení</label>
+          <select id="enrich"><option value="none">žádné</option><option value="title">název + nadpisy</option><option value="llm">kontext od LLM</option></select></div>
+        <button class="secondary" id="reindex">Přeindexovat všechny dokumenty</button>
+        <p class="hint">Smaže index a znovu zpracuje všechny nahrané dokumenty s těmito parametry. Trvá to podle počtu dokumentů.</p>
+        <div class="status" id="reindexStatus"></div>
+      </section>
+  </div>
+  <div class="dlg-foot"><span class="hint">Nastavení se ukládá v tomto prohlížeči.</span>
+    <button type="button" class="primary" data-close>Hotovo</button></div>
+</dialog>
+
+<dialog class="dlg" id="helpDlg" aria-labelledby="helpTitle">
+  <div class="dlg-head"><h2 id="helpTitle">Jak se ptát</h2>
+    <button type="button" class="dlg-close" data-close aria-label="Zavřít">✕</button></div>
+  <div class="dlg-body prose">
+    <p>Chatbot pokaždé <b>vyhledá několik nejpodobnějších úryvků</b> z dokumentů (obvykle 3–5) a odpoví jen z nich.
+      Nejlépe proto funguje otázka, na kterou je odpověď na jednom až dvou místech dokumentu.</p>
+    <h3>1. Ptejte se konkrétně</h3>
+    <table class="cmp">
+      <thead><tr><th>Místo…</th><th>…zkuste</th></tr></thead>
+      <tbody>
+        <tr><td class="bad">Shrň hlavní pravidla ze směrnic.</td><td class="good">Jaká je nejvyšší rychlost vozidel v hangáru?</td></tr>
+        <tr><td class="bad">Kdo za co odpovídá?</td><td class="good">Kdo povoluje výjimku z pravidel provozní plochy?</td></tr>
+        <tr><td class="bad">Jaké lhůty platí?</td><td class="good">Do kdy musím nahlásit ztrátu identifikační karty?</td></tr>
+        <tr><td class="bad">Vysvětli všechny zkratky.</td><td class="good">Co znamená zkratka SeMS?</td></tr>
+      </tbody>
+    </table>
+    <p class="hint">Pomáhá ptát se slovy <b>co, kdo, kolik, kdy, do kdy, jak postupovat</b> a používat pojmy z dokumentu
+      (název směrnice, číslo článku, název zařízení).</p>
+    <h3>2. Jedna otázka najednou</h3>
+    <p>„Jaká je rychlost v hangáru a kdo schvaluje výjimky a jak se hlásí únik?“ rozdělte na tři otázky.
+      Každá potřebuje jiné úryvky a do jednoho hledání se nevejdou.</p>
+    <h3>3. Navazujte</h3>
+    <p>Doplňující otázka („A na odbavovací ploše?“) navazuje na předchozí odpověď. Pro nové téma klikněte na
+      <b>＋ Nový chat</b>, ať se nemíchají souvislosti.</p>
+    <h3>4. Zužte hledání na jeden dokument</h3>
+    <p>Tlačítko <b>🔎</b> u dokumentu (vlevo nebo ve zdrojích odpovědi) omezí hledání jen na něj. Hodí se, když víte,
+      ve které směrnici odpověď je, nebo když si ji chcete projít podrobněji.</p>
+    <h3>5. Ověřte zdroj</h3>
+    <p>Štítky jako <span class="cite">A · s. 2</span> v odpovědi ukazují dokument a stranu. Kliknutím otevřete úryvek,
+      ze kterého model odpovídal. U důležitých věcí (lhůty, limity, odpovědnosti) se podívejte do originálu.</p>
+    <h3>Co chatbot neumí</h3>
+    <ul>
+      <li><b>Souhrny a výčty přes všechny dokumenty</b> („všechny lhůty“, „seznam všech povinností“): vidí jen pár úryvků,
+        odpověď by vypadala úplně, ale nebyla by.</li>
+      <li><b>Informace, které v dokumentech nejsou</b>: správně odpoví, že to v dokumentech nenašel.</li>
+      <li><b>Počítání a porovnávání napříč dokumenty</b> („kolik směrnic řeší…“).</li>
+    </ul>
+    <p class="hint">Když odpoví „v dokumentech to není“, zkuste jiná slova (třeba pojem použitý ve směrnici) nebo zkontrolujte,
+      že je dokument nahraný.</p>
+  </div>
+  <div class="dlg-foot"><button type="button" class="link" data-open="ragDlg">Co je RAG? →</button>
+    <button type="button" class="primary" data-close>Rozumím</button></div>
+</dialog>
+
+<dialog class="dlg" id="ragDlg" aria-labelledby="ragTitle">
+  <div class="dlg-head"><h2 id="ragTitle">Co je RAG?</h2>
+    <button type="button" class="dlg-close" data-close aria-label="Zavřít">✕</button></div>
+  <div class="dlg-body prose">
+    <p><b>RAG</b> (Retrieval-Augmented Generation) je způsob, jak jazykový model nechat odpovídat <b>z vašich dokumentů</b>
+      místo z toho, co si „pamatuje“ z tréninku. Než model odpoví, aplikace mu najde a přiloží relevantní úryvky.</p>
+    <ol class="flow">
+      <li><span class="step">1</span><div><b>Příprava dokumentů</b> (jednou, při nahrání)<br>
+        Dokument se rozdělí na úseky (chunking) a ke každému se spočítá embedding: číselný otisk významu.
+        Úseky se uloží do <b>Azure AI Search</b>.</div></li>
+      <li><span class="step">2</span><div><b>Vyhledání</b> (při každé otázce)<br>
+        Otázka se porovná s úseky dvěma způsoby: podle slov (fulltext) a podle významu (vektor). Výsledky se spojí
+        a seřadí, nahoru jdou nejrelevantnější úseky.</div></li>
+      <li><span class="step">3</span><div><b>Odpověď</b><br>
+        Model <b>Azure OpenAI</b> dostane otázku a jen několik nalezených úseků. Odpoví z nich a ke každému tvrzení
+        přidá odkaz na zdroj.</div></li>
+    </ol>
+    <h3>Proč to tak je</h3>
+    <ul>
+      <li><b>Aktuální a interní informace:</b> model vaše směrnice nezná. RAG mu je přiloží k otázce, bez přeučování modelu.</li>
+      <li><b>Ověřitelnost:</b> každá odpověď má zdroj, který si můžete otevřít.</li>
+      <li><b>Data zůstávají u vás:</b> dokumenty, index i model běží v Azure v privátní síti, nikam se neposílají.</li>
+    </ul>
+    <h3>Na čem závisí kvalita</h3>
+    <ul>
+      <li><b>Chunking:</b> když se pravidlo rozdělí do dvou úseků nebo se k němu nedostane výjimka, odpověď bude neúplná.
+        Porovnání strategií ukazuje stránka <a href="/chunking">Porovnat chunking</a>.</li>
+      <li><b>Vyhledání:</b> model vidí jen to, co se najde. Co se nenajde, v odpovědi nebude.</li>
+      <li><b>Otázka:</b> konkrétní otázka najde správné úseky, obecná ne (viz <button type="button" class="link inline" data-open="helpDlg">Jak se ptát</button>).</li>
+    </ul>
+    <p class="hint">Model se může i tak splést, například špatně přečte tabulku. Proto zdroje, kontrola odpovědi v Nastavení
+      a u důležitých věcí pohled do originálu.</p>
+  </div>
+  <div class="dlg-foot"><button type="button" class="link" data-open="helpDlg">Jak se ptát →</button>
+    <button type="button" class="primary" data-close>Zavřít</button></div>
+</dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const history = [];
+
+function esc(s) { return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+// Minimální markdown: odstavce, odrážky, tučné, citace [n]
+// Dokumenty ve zdrojích dostanou písmena A, B, C… v pořadí prvního výskytu
+function docLetters(citations) {
+  const letters = new Map();
+  for (const c of citations || []) if (!letters.has(c.source)) letters.set(c.source, String.fromCharCode(65 + letters.size));
+  return letters;
+}
+
+// Odkazy [1][2][3] / [1, 2] → jeden štítek na dokument: „A · s. 2, 5“ (tooltip: název souboru)
+function citeChips(group, citations) {
+  const byN = new Map((citations || []).map(c => [String(c.n), c]));
+  const nums = group.match(/\d+/g) || [];
+  if (!nums.length || !nums.every(n => byN.has(n))) return group.replace(/\[(\d+)\]/g, '<span class="cite" data-n="$1">$1</span>');
+  const letters = docLetters(citations), docs = new Map();
+  for (const n of nums) {
+    const c = byN.get(n);
+    if (!docs.has(c.source)) docs.set(c.source, { n, pages: [] });
+    if (!docs.get(c.source).pages.includes(c.page)) docs.get(c.source).pages.push(c.page);
+  }
+  for (const d of docs.values()) d.pages.sort((x, y) => x - y);
+  return [...docs].map(([source, d]) => `<span class="cite" data-n="${d.n}" title="${esc(source)} – str. ${d.pages.join(", ")} (kliknutím otevřete v dokumentu)">` +
+    `${letters.get(source)} · s. ${d.pages.join(", ")}</span>`).join(" ");
+}
+
+function render(text, citations = null) {
+  const lines = esc(text).split("\n");
+  let html = "", inList = false;
+  for (const raw of lines) {
+    const line = raw.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+      .replace(/\[\d+(?:\s*[,;]\s*\d+)*\](?:\s*\[\d+(?:\s*[,;]\s*\d+)*\])*/g, g => citeChips(g, citations));
+    if (/^\s*[-*•]\s+/.test(line)) {
+      if (!inList) { html += "<ul>"; inList = true; }
+      html += "<li>" + line.replace(/^\s*[-*•]\s+/, "") + "</li>";
+    } else {
+      if (inList) { html += "</ul>"; inList = false; }
+      if (line.trim()) html += "<p>" + line + "</p>";
+    }
+  }
+  return html + (inList ? "</ul>" : "");
+}
+
+function addMessage(role, html) {
+  $("empty")?.remove();
+  const div = document.createElement("div");
+  div.className = "msg " + role;
+  div.innerHTML = html;
+  $("thread").appendChild(div);
+  $("messages").scrollTop = $("messages").scrollHeight;
+  return div;
+}
+
+const TYPING = '<span class="typing" aria-label="Hledám v dokumentech"><i></i><i></i><i></i></span><span class="typing-label">Hledám v dokumentech…</span>';
+
+// Náhodné ID prohlížeče – podle něj server odliší historii (aplikace má jedno společné přihlášení)
+const CLIENT_ID = (() => {
+  const make = () => (crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join(""));
+  try { let id = localStorage.getItem("rag-client-id"); if (!id) { id = make(); localStorage.setItem("rag-client-id", id); } return id; }
+  catch { return make(); }
+})();
+const newConvId = () => (crypto.randomUUID ? crypto.randomUUID() : CLIENT_ID.slice(0, 8) + "-" + Date.now().toString(36));
+let convId = null;
+
+async function api(path, opts = {}) {
+  opts.headers = { ...(opts.headers || {}), "X-Client-Id": CLIENT_ID };
+  const r = await fetch(path, opts);
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || ("HTTP " + r.status));
+  return body;
+}
+
+async function loadDocs() {
+  try {
+    const docs = await api("/api/documents");
+    $("docs").innerHTML = docs.length ? docs.map(d =>
+      `<li title="${esc(d.name)}"><span class="name">${esc(d.name)}</span><small>${d.chunks} částí</small>
+       <button title="Náhled dokumentu" data-view="${esc(d.name)}">📄</button>
+       <button title="Ptát se jen v tomto dokumentu" data-scope="${esc(d.name)}">🔎</button>
+       <button title="Smazat z indexu" data-name="${esc(d.name)}">✕</button></li>`).join("")
+      : "<li><small>Zatím žádné dokumenty</small></li>";
+  } catch (e) { $("docs").innerHTML = `<li><small style="color:var(--error)">${esc(e.message)}</small></li>`; }
+}
+
+$("docs").addEventListener("click", async (e) => {
+  const name = e.target.dataset?.name;
+  if (!name || !confirm(`Smazat „${name}“ z indexu i úložiště?`)) return;
+  await api("/api/documents/" + encodeURIComponent(name), { method: "DELETE" }).catch(err => alert(err.message));
+  loadDocs();
+});
+
+// Nahrávání dokumentů je na samostatné stránce /dokumenty (static/dokumenty.html)
+
+$("q").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("form").requestSubmit(); } });
+
+// Vstup roste s textem (max. 200 px); tlačítko odeslat je aktivní, jen když je co poslat
+let busy = false;
+function autosize() {
+  const q = $("q"); q.style.height = "auto";        // prázdné pole = jeden řádek (rows=1)
+  if (q.value) q.style.height = Math.min(q.scrollHeight, 200) + "px";
+  $("send").disabled = busy || !q.value.trim();
+}
+$("q").addEventListener("input", autosize);
+
+// Panel na mobilu
+function toggleSide(open) {
+  $("app").classList.toggle("side-open", open);
+  $("menuBtn").setAttribute("aria-expanded", String(open));
+}
+$("menuBtn").addEventListener("click", () => toggleSide(!$("app").classList.contains("side-open")));
+$("backdrop").addEventListener("click", () => toggleSide(false));
+document.addEventListener("keydown", e => { if (e.key === "Escape") toggleSide(false); });
+
+// Štítek s režimem vyhledávání nahoře
+function updatePill() {
+  const m = $("mode"); $("modePill").textContent = m.options[m.selectedIndex]?.text || "";
+}
+$("mode").addEventListener("change", updatePill);
+
+// Nový chat: smaže konverzaci (dokumenty a nastavení zůstanou)
+const EMPTY_HTML = $("thread").innerHTML;
+$("newChat").addEventListener("click", () => {
+  history.length = 0; convId = null; $("thread").innerHTML = EMPTY_HTML; setScope(null); toggleSide(false); markActive();
+});
+// Okna: Nastavení, Jak se ptát, Co je RAG (tlačítka s data-open / data-close)
+document.addEventListener("click", e => {
+  const open = e.target.closest?.("[data-open]")?.dataset.open;
+  if (open) {
+    document.querySelectorAll("dialog[open]").forEach(d => d.close());
+    toggleSide(false); $(open).showModal(); $(open).querySelector(".dlg-body").scrollTop = 0;
+    return;
+  }
+  if (e.target.closest?.("[data-close]")) e.target.closest("dialog")?.close();
+});
+// Klik mimo okno (na ztmavené pozadí) ho zavře
+document.querySelectorAll("dialog.dlg").forEach(d => d.addEventListener("click", e => { if (e.target === d) d.close(); }));
+
+// --- Nastavení (výchozí hodnoty z /api/config, volby uživatele v localStorage) ---
+const SETTINGS = ["mode", "topk", "docType", "stream", "debug", "strategy", "size", "overlap",
+                  "rewrite", "vweight", "minscore", "enrich", "expandRefs", "neighbors", "llmRerank", "answerCheck"];
+let STRATEGIES = [], CFG = {};
+
+// Popisek a jednotka podle strategie (u "tokens" je délka v tokenech)
+function updateStrategyUi(resetValues) {
+  const s = STRATEGIES.find(x => x.name === $("strategy").value);
+  if (!s) return;
+  const unit = s.unit === "tokens" ? "tokeny" : "znaky";
+  $("sizeLabel").textContent = `Délka úseku (${unit})`;
+  $("overlapLabel").textContent = `Překryv (${unit})`;
+  $("strategyHint").textContent = s.description + (s.needs_azure ? " Volá embeddingy při dělení." : "");
+  if (resetValues) {
+    $("size").value = s.unit === "tokens" ? CFG.chunk_tokens : CFG.chunk_chars;
+    $("overlap").value = s.unit === "tokens" ? CFG.chunk_token_overlap : CFG.chunk_overlap;
+    saveSettings();
+  }
+}
+$("strategy").addEventListener("change", () => updateStrategyUi(true));
+function saveSettings() {
+  const s = {}; for (const id of SETTINGS) { const el = $(id); s[id] = el.type === "checkbox" ? el.checked : el.value; }
+  try { localStorage.setItem("rag-settings", JSON.stringify(s)); } catch {}
+}
+function restoreSettings() {
+  let s = {}; try { s = JSON.parse(localStorage.getItem("rag-settings") || "{}"); } catch {}
+  for (const id of SETTINGS) {
+    if (!(id in s)) continue; const el = $(id);
+    if (el.type === "checkbox") el.checked = s[id]; else if (s[id] !== "") el.value = s[id];
+  }
+}
+SETTINGS.forEach(id => $(id).addEventListener("change", saveSettings));
+
+async function loadConfig() {
+  try {
+    const c = await api("/api/config");
+    CFG = c; STRATEGIES = c.strategies || [];
+    let saved = {}; try { saved = JSON.parse(localStorage.getItem("rag-settings") || "{}"); } catch {}
+    if (STRATEGIES.length) {
+      const chosen = saved.strategy || c.chunk_strategy;
+      $("strategy").innerHTML = STRATEGIES.map(s => `<option value="${esc(s.name)}">${esc(s.label)}</option>`).join("");
+      $("strategy").value = STRATEGIES.some(s => s.name === chosen) ? chosen : c.chunk_strategy;
+    }
+    if (!saved.mode) $("mode").value = c.search_mode;
+    if (!saved.topk) $("topk").value = c.top_k;
+    if (!saved.rewrite) $("rewrite").value = c.query_rewrite;
+    if (!saved.vweight) $("vweight").value = c.vector_weight;
+    if (!saved.minscore) $("minscore").value = c.min_reranker_score;
+    if (!saved.enrich) $("enrich").value = c.enrich;
+    if (!("expandRefs" in saved)) $("expandRefs").checked = !!c.expand_refs;
+    if (!saved.neighbors) $("neighbors").value = String(c.neighbors || 0);
+    if (!("llmRerank" in saved)) $("llmRerank").checked = !!c.llm_rerank;
+    if (!saved.answerCheck) $("answerCheck").value = c.answer_check || "off";
+    updateStrategyUi(false);
+    if (!saved.size) $("size").value = $("sizeLabel").textContent.includes("tokeny") ? c.chunk_tokens : c.chunk_chars;
+    if (!saved.overlap) $("overlap").value = $("overlapLabel").textContent.includes("tokeny") ? c.chunk_token_overlap : c.chunk_overlap;
+    const current = $("docType").value;
+    $("docType").innerHTML = '<option value="">všechny</option>' +
+      c.doc_types.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
+    $("docType").value = c.doc_types.includes(current) ? current : "";
+  } catch {}
+}
+
+$("reindex").addEventListener("click", async () => {
+  if (!confirm("Smazat index a znovu zpracovat všechny dokumenty s novými parametry chunkingu?")) return;
+  const st = $("reindexStatus"); $("reindex").disabled = true;
+  st.className = "status"; st.textContent = "Přeindexovávám…";
+  try {
+    const res = await api("/api/reindex", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ strategy: $("strategy").value, size: +$("size").value || null,
+                             overlap: $("overlap").value === "" ? null : +$("overlap").value,
+                             enrich: $("enrich").value }) });
+    const errors = res.filter(r => r.error);
+    const chunks = res.reduce((n, r) => n + (r.chunks || 0), 0);
+    st.className = "status" + (errors.length ? " err" : "");
+    st.textContent = `Hotovo: ${res.length - errors.length} dokumentů, ${chunks} částí` +
+      (errors.length ? "\n" + errors.map(r => `✕ ${r.file}: ${r.error}`).join("\n") : "");
+  } catch (e) { st.className = "status err"; st.textContent = e.message; }
+  $("reindex").disabled = false; loadDocs();
+});
+
+// --- Hledání v jednom dokumentu („Ptát se dál jen v této směrnici“) ---
+const DEFAULT_PLACEHOLDER = $("q").placeholder;
+let scope = null;
+function setScope(source) {
+  scope = source || null;
+  $("scope").classList.toggle("on", !!scope);
+  $("scopeName").textContent = scope || "";
+  $("q").placeholder = scope ? `Zeptejte se na cokoli z dokumentu „${scope}“…` : DEFAULT_PLACEHOLDER;
+  toggleSide(false);
+  $("q").focus();
+}
+$("scopeClear").addEventListener("click", () => setScope(null));
+$("messages").addEventListener("click", e => {
+  const src = e.target.closest?.(".scope-btn")?.dataset.scope;
+  if (src) setScope(src);
+});
+$("docs").addEventListener("click", e => {
+  const src = e.target.closest?.("[data-scope]")?.dataset.scope;
+  if (src) setScope(src);
+});
+
+// --- Chat ---
+function chatBody(question) {
+  return JSON.stringify({ question, history, mode: $("mode").value, top_k: +$("topk").value || null,
+                          doc_type: $("docType").value || null, debug: $("debug").checked,
+                          rewrite: $("rewrite").value || null,
+                          vector_weight: +$("vweight").value > 0 ? +$("vweight").value : null,
+                          min_reranker_score: $("minscore").value === "" ? null : +$("minscore").value,
+                          expand_refs: $("expandRefs").checked, source: scope,
+                          neighbors: +$("neighbors").value || 0, llm_rerank: $("llmRerank").checked,
+                          answer_check: $("answerCheck").value || null, conversation_id: convId });
+}
+
+function sourcesHtml(meta) {
+  // Úryvky seskupené podle dokumentu: hlavička dokumentu jednou, pod ní jeho úryvky [n] se stranou
+  const letters = docLetters(meta.citations), groups = new Map();
+  for (const c of meta.citations) { if (!groups.has(c.source)) groups.set(c.source, []); groups.get(c.source).push(c); }
+  const sources = [...groups].map(([source, cs]) => {
+    const pages = [...new Set(cs.map(c => c.page))].sort((x, y) => x - y).join(", ");
+    const btn = source === scope ? "" :
+      ` <button type="button" class="scope-btn" data-scope="${esc(source)}">🔎 Ptát se dál jen v tomto dokumentu</button>`;
+    const view = ` <button type="button" class="view-btn" data-view-doc="${esc(source)}">📄 Otevřít dokument</button>`;
+    return `<div class="src-doc"><span class="letter">${letters.get(source)}</span><b>${esc(source)}</b> ` +
+      `<small>· ${cs.length} ${cs.length === 1 ? "úryvek" : cs.length < 5 ? "úryvky" : "úryvků"} · str. ${pages}</small>${view}${btn}</div>` +
+      cs.map(c => `<div class="src" id="src-${c.n}"><b>[${c.n}]</b> strana ${c.page}` +
+        (c.score != null ? ` · skóre ${(+c.score).toFixed(3)}` : "") +
+        (c.llm_score != null ? ` · LLM ${c.llm_score}/3` : "") + `<br>${esc(c.snippet)}` +
+        `<div class="src-actions"><button type="button" class="view-btn" data-view-n="${c.n}">Zobrazit v dokumentu</button></div></div>`).join("");
+  }).join("");
+  const docs = groups.size;
+  let html = sources ? `<details class="sources"><summary>Zdroje: ${docs} ${docs === 1 ? "dokument" : docs < 5 ? "dokumenty" : "dokumentů"}, ` +
+    `${meta.citations.length} úryvků · ${esc(meta.mode)}</summary>${sources}</details>` : "";
+  if (meta.debug) {
+    const queries = (meta.debug.queries || []).map(q => `### dotaz do vyhledávání\n${q}`).join("\n\n");
+    const prompt = (queries ? queries + "\n\n" : "") + meta.debug.messages.map(m => `### ${m.role}\n${m.content}`).join("\n\n");
+    html += `<details class="debug"><summary>Debug: filtr ${esc(meta.debug.filter || "žádný")}, ${meta.debug.hits.length} úryvků, ${meta.debug.messages.length} zpráv</summary><pre>${esc(prompt)}</pre></details>`;
+  }
+  return html;
+}
+
+function checkHtml(meta) {
+  const ch = meta.check;
+  if (!ch) return meta.answer_check && meta.answer_check !== "off" && meta.pending
+    ? `<div class="acheck pending">⏳ Kontroluji odpověď proti úryvkům…</div>` : "";
+  const label = ch.status === "ok" ? "✓ Ověřeno: tvrzení mají oporu v úryvcích"
+    : ch.status === "error" ? "Kontrolu odpovědi se nepodařilo provést"
+    : `⚠ ${ch.problems.length} tvrzení bez opory v úryvcích` + (ch.fixed ? " – odpověď opravena" : "");
+  const items = ch.problems.map(p => `<li><b>${esc(p.claim)}</b> – ${esc(p.reason)}` +
+    (p.correction ? `<br>správně: ${esc(p.correction)}` : "") + `</li>`).join("") +
+    (ch.warnings || []).map(w => `<li>${esc(w)}</li>`).join("") + (ch.error ? `<li>${esc(ch.error)}</li>` : "");
+  const orig = ch.original_answer ? `<div>Původní odpověď:</div><div class="orig">${esc(ch.original_answer)}</div>` : "";
+  return items || orig ? `<details class="acheck ${ch.status}"${ch.status === "problems" && !ch.fixed ? " open" : ""}><summary>${label}</summary><ul>${items}</ul>${orig}</details>`
+                       : `<div class="acheck ${ch.status}">${label}</div>`;
+}
+
+const ICONS = {
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
+  up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v11H3V10h4zM7 10l4-8a3 3 0 0 1 3 3v4h6a2 2 0 0 1 2 2.3l-1.4 8A2 2 0 0 1 18.6 21H7"/></svg>',
+  down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 14V3h4v11h-4zM17 14l-4 8a3 3 0 0 1-3-3v-4H4a2 2 0 0 1-2-2.3l1.4-8A2 2 0 0 1 5.4 3H17"/></svg>',
+};
+function feedbackHtml() {
+  return `<div class="fb"><button data-copy title="Kopírovat odpověď" aria-label="Kopírovat odpověď">${ICONS.copy}</button>` +
+    `<button data-fb="up" title="Dobrá odpověď" aria-label="Dobrá odpověď">${ICONS.up}</button>` +
+    `<button data-fb="down" title="Špatná odpověď" aria-label="Špatná odpověď">${ICONS.down}</button></div>`;
+}
+
+async function askStream(question, pending) {
+  const r = await fetch("/api/chat/stream", { method: "POST", headers: { "Content-Type": "application/json", "X-Client-Id": CLIENT_ID }, body: chatBody(question) });
+  if (!r.ok) { const b = await r.json().catch(() => ({})); throw new Error(b.detail || ("HTTP " + r.status)); }
+  const reader = r.body.getReader(); const dec = new TextDecoder();
+  let buf = "", text = "", meta = { citations: [], mode: "" };
+  const draw = () => { pending.innerHTML = render(text || "…", meta.citations) + checkHtml({ ...meta, pending: true }) + sourcesHtml(meta); $("messages").scrollTop = $("messages").scrollHeight; };
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line) continue;
+      const ev = JSON.parse(line);
+      if (ev.type === "meta") meta = ev;
+      else if (ev.type === "delta") text += ev.text;
+      else if (ev.type === "replace") text = ev.text;
+      else if (ev.type === "check") meta = { ...meta, check: ev };
+      else if (ev.type === "saved") meta = { ...meta, conversation: ev.conversation };
+      else if (ev.type === "error") throw new Error(ev.message);
+      draw();
+    }
+  }
+  return { answer: text, ...meta };
+}
+
+$("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const question = $("q").value.trim();
+  if (!question) return;
+  $("q").value = ""; busy = true; autosize();
+  if (!convId) convId = newConvId();
+  addMessage("user", render(question) + (scope ? `<span class="scoped-note">🔎 jen v: ${esc(scope)}</span>` : ""));
+  const pending = addMessage("bot", TYPING);
+  try {
+    const res = $("stream").checked
+      ? await askStream(question, pending)
+      : await api("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: chatBody(question) });
+    pending.innerHTML = render(res.answer, res.citations) + checkHtml(res) + sourcesHtml(res) + feedbackHtml();
+    pending.dataset.question = question; pending.dataset.answer = res.answer; pending.dataset.mode = res.mode;
+    pending._cites = res.citations || [];
+    if (res.conversation) { pending.dataset.turn = res.conversation.turn; loadHistory(); }
+    history.push({ role: "user", content: question }, { role: "assistant", content: res.answer });
+  } catch (err) {
+    pending.className = "msg error"; pending.textContent = "Chyba: " + err.message;
+  }
+  busy = false; autosize(); $("q").focus();
+});
+
+// --- Historie konverzací (Cosmos DB / paměť serveru) ---
+function ago(iso) {
+  const d = new Date(iso), s = (Date.now() - d) / 1000;
+  if (s < 3600) return Math.max(1, Math.round(s / 60)) + " min";
+  if (s < 86400) return Math.round(s / 3600) + " h";
+  if (s < 7 * 86400) return Math.round(s / 86400) + " d";
+  return d.toLocaleDateString("cs-CZ");
+}
+function markActive() { document.querySelectorAll("#convs li[data-id]").forEach(li => li.classList.toggle("active", li.dataset.id === convId)); }
+async function loadHistory() {
+  try {
+    const r = await api("/api/conversations?limit=50");
+    $("histInfo").textContent = r.backend === "cosmos" ? "" : "jen v paměti";
+    $("histInfo").title = r.backend === "cosmos" ? "Ukládá se do Cosmos DB" : "Cosmos DB není nastavená – historie zmizí při restartu aplikace";
+    $("convs").innerHTML = r.items.length ? r.items.map(c => `<li data-id="${esc(c.id)}">` +
+      `<button type="button" class="open" data-conv="${esc(c.id)}" title="${esc(c.title || "")}">${esc(c.title || "Bez názvu")}<small>${ago(c.updated)}</small></button>` +
+      `<button type="button" class="del" data-del-conv="${esc(c.id)}" title="Smazat konverzaci" aria-label="Smazat konverzaci">✕</button></li>`).join("")
+      : '<li class="convs-empty">Zatím žádné konverzace</li>';
+    markActive();
+  } catch (e) { $("convs").innerHTML = `<li class="convs-empty">Historie nedostupná: ${esc(e.message)}</li>`; }
+}
+async function openConversation(id) {
+  try {
+    const c = await api("/api/conversations/" + encodeURIComponent(id));
+    convId = id; history.length = 0; setScope(null); $("thread").innerHTML = "";
+    for (const t of c.turns) {
+      addMessage("user", render(t.question));
+      const m = addMessage("bot", render(t.answer, t.citations) + checkHtml({ check: t.check }) +
+        sourcesHtml({ citations: t.citations || [], mode: t.mode || "" }) + feedbackHtml());
+      Object.assign(m.dataset, { question: t.question, answer: t.answer, mode: t.mode || "", turn: t.turn, conv: id });
+      m._cites = t.citations || [];
+      if (t.rating) m.querySelector(`.fb button[data-fb="${t.rating}"]`)?.classList.add("on");
+      history.push({ role: "user", content: t.question }, { role: "assistant", content: t.answer });
+    }
+    markActive(); toggleSide(false); $("q").focus();
+  } catch (e) { alert("Konverzaci se nepodařilo načíst: " + e.message); loadHistory(); }
+}
+$("convs").addEventListener("click", async e => {
+  const open = e.target.closest?.("[data-conv]")?.dataset.conv;
+  if (open) { openConversation(open); return; }
+  const del = e.target.closest?.("[data-del-conv]")?.dataset.delConv;
+  if (del && confirm("Smazat tuto konverzaci z historie? Nejde to vrátit.")) {
+    await api("/api/conversations/" + encodeURIComponent(del), { method: "DELETE" }).catch(err => alert(err.message));
+    if (del === convId) $("newChat").click();
+    loadHistory();
+  }
+});
+
+// Zpětná vazba 👍/👎 → /api/feedback (do logu)
+$("messages").addEventListener("click", async e => {
+  const btn = e.target.closest?.(".fb button"); if (!btn) return;
+  const msg = btn.closest(".msg");
+  if (btn.dataset.copy !== undefined) {
+    try { await navigator.clipboard.writeText(msg.dataset.answer || ""); btn.classList.add("on"); setTimeout(() => btn.classList.remove("on"), 1200); } catch {}
+    return;
+  }
+  const rating = btn.dataset.fb;
+  msg.querySelectorAll(".fb button[data-fb]").forEach(b => b.classList.toggle("on", b === btn));
+  await api("/api/feedback", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ question: msg.dataset.question, answer: msg.dataset.answer, rating, mode: msg.dataset.mode,
+                           conversation_id: msg.dataset.conv || convId, turn: +msg.dataset.turn || null }) })
+    .catch(() => {});
+});
+
+
+// =============================================================================
+// Náhled dokumentu se zvýrazněním úryvků, ze kterých vychází odpověď
+// PDF: PDF.js (canvas + textová vrstva), ostatní formáty: text po stranách z /api/documents/{name}/text.
+// Zvýraznění: text úryvku se rozdělí na věty a ty se hledají v textu stránky bez mezer a bez ohledu
+// na velikost písmen (PDF.js a extrakce při indexaci se liší v mezerách a zalomení řádků).
+// =============================================================================
+const PDFJS = { local: "/static/vendor/pdfjs/pdf.min.js", cdn: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" };
+let pdfjsReady = null;
+function loadPdfJs() {
+  if (pdfjsReady) return pdfjsReady;
+  const load = (src) => new Promise((ok, fail) => {
+    const sc = document.createElement("script"); sc.src = src; sc.onload = ok; sc.onerror = fail; document.head.appendChild(sc);
+  });
+  pdfjsReady = load(PDFJS.local).then(() => PDFJS.local).catch(() => load(PDFJS.cdn).then(() => PDFJS.cdn)).then(src => {
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = src.replace("pdf.min.js", "pdf.worker.min.js");
+    return window.pdfjsLib;
+  });
+  pdfjsReady.catch(() => { pdfjsReady = null; });
+  return pdfjsReady;
+}
+
+const fileUrl = name => "/api/documents/" + encodeURIComponent(name) + "/file";
+const normTxt = t => t.toLowerCase().replace(/[‐-―]/g, "-").replace(/[„“”"]/g, '"').replace(/[\s­]+/g, "");
+const V = { name: null, excerpts: [], cur: -1, pdf: null, pages: 0, observer: null, rendered: new Map(), cache: new Map(), token: 0 };
+
+// Věty úryvku, které se budou hledat (nadpisová cesta „A › B“ z chunkingu v originále není)
+function excerptSegments(text) {
+  const out = [];
+  for (const line of (text || "").split(/\n+/)) {
+    if (line.includes("›")) continue;
+    for (const sent of line.split(/(?<=[.!?;:])\s+/)) {
+      const n = normTxt(sent);
+      if (n.length < 12) continue;
+      if (n.length <= 120) out.push(n);
+      else for (let i = 0; i < n.length; i += 60) { const w = n.slice(i, i + 80); if (w.length >= 20) out.push(w); }
+    }
+  }
+  return out;
+}
+
+// Označí prvky (spany textové vrstvy / řádky textu), které pokrývají nalezené věty úryvků
+function markItems(items, pageNo) {
+  let all = "", owner = [];
+  items.forEach((el, i) => { const n = normTxt(el.textContent); all += n; for (let k = 0; k < n.length; k++) owner.push(i); });
+  V.excerpts.forEach((ex, xi) => {
+    if (pageNo < ex.page || pageNo > ex.page + 1) return;          // úsek začíná na své straně, může přetéct na další
+    for (const seg of ex.segs) {
+      let from = 0, at;
+      while ((at = all.indexOf(seg, from)) >= 0) {
+        for (let k = at; k < at + seg.length; k++) {
+          const el = items[owner[k]]; el.classList.add("hl"); el.dataset.x ??= String(xi);
+        }
+        from = at + seg.length;
+      }
+    }
+  });
+}
+
+function updateViewerNav() {
+  const n = V.excerpts.length;
+  $("vNav").style.display = n ? "flex" : "none";
+  if (!n) return;
+  const ex = V.excerpts[V.cur] || V.excerpts[0];
+  $("vPos").textContent = `${V.cur + 1} / ${n} · str. ${ex.page}`;
+  $("vPrev").disabled = V.cur <= 0; $("vNext").disabled = V.cur >= n - 1;
+}
+
+function focusExcerpt(i) {
+  if (!V.excerpts.length) return;
+  V.cur = Math.max(0, Math.min(i, V.excerpts.length - 1)); updateViewerNav();
+  const ex = V.excerpts[V.cur];
+  const go = () => {
+    document.querySelectorAll("#vBody .hl.cur").forEach(e => e.classList.remove("cur"));
+    const hits = [...document.querySelectorAll(`#vBody .hl[data-x="${V.cur}"]`)];
+    hits.forEach(e => e.classList.add("cur"));
+    (hits[0] || $("vp-" + ex.page))?.scrollIntoView({ behavior: "smooth", block: hits[0] ? "center" : "start" });
+  };
+  ensurePage(ex.page).then(go);
+}
+
+async function renderPdfPage(n, token) {
+  if (V.rendered.has(n)) return V.rendered.get(n);
+  const job = (async () => {
+    const page = await V.pdf.getPage(n); if (token !== V.token) return;
+    const box = $("vp-" + n), width = $("vBody").clientWidth - 28;
+    const base = page.getViewport({ scale: 1 }), vp = page.getViewport({ scale: Math.max(.5, width / base.width) });
+    const dpr = window.devicePixelRatio || 1, canvas = document.createElement("canvas");
+    canvas.width = Math.floor(vp.width * dpr); canvas.height = Math.floor(vp.height * dpr);
+    canvas.style.width = vp.width + "px"; canvas.style.height = vp.height + "px";
+    box.style.width = vp.width + "px"; box.style.height = vp.height + "px";
+    box.replaceChildren(canvas);
+    await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null }).promise;
+    const layer = document.createElement("div"); layer.className = "textLayer"; layer.style.setProperty("--scale-factor", vp.scale);
+    box.appendChild(layer);
+    const textDivs = [];
+    await window.pdfjsLib.renderTextLayer({ textContentSource: await page.getTextContent(), container: layer, viewport: vp, textDivs }).promise;
+    markItems(textDivs, n);
+    box.insertAdjacentHTML("beforeend", `<span class="pno">${n} / ${V.pages}</span>`);
+  })();
+  V.rendered.set(n, job); return job;
+}
+
+function ensurePage(n) {
+  if (!V.pdf) return Promise.resolve();
+  return renderPdfPage(n, V.token).catch(() => {});
+}
+
+async function openViewer(name, excerpts = [], focus = 0) {
+  const token = ++V.token;
+  V.args = [name, excerpts, focus];
+  V.name = name; V.pdf = null; V.rendered = new Map(); V.observer?.disconnect();
+  V.excerpts = excerpts.map(c => ({ n: c.n, page: c.page || 1, segs: excerptSegments(c.text || c.snippet) }))
+                       .sort((a, b) => a.page - b.page || a.n - b.n);
+  V.cur = Math.max(0, V.excerpts.findIndex(e => e.n === focus));
+  $("vName").textContent = name; $("vOpen").href = fileUrl(name);
+  $("vLegend").innerHTML = V.excerpts.length
+    ? `<i></i>Zvýrazněno: ${V.excerpts.length === 1 ? "úryvek, ze kterého" : V.excerpts.length + " úryvky, ze kterých"} vychází odpověď. Šipkami nahoře přejdete na další.`
+    : "Celý dokument. Zvýraznění se zobrazí, když náhled otevřete z odpovědi (štítek u citace nebo „Zobrazit v dokumentu“).";
+  $("vBody").innerHTML = '<p class="v-msg">Načítám dokument…</p>';
+  $("app").classList.add("viewer-open"); toggleSide(false); updateViewerNav();
+  try {
+    if (/\.pdf$/i.test(name)) {
+      const lib = await loadPdfJs();
+      let data = V.cache.get(name);
+      if (!data) {
+        const r = await fetch(fileUrl(name)); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "HTTP " + r.status);
+        data = await r.arrayBuffer(); V.cache.set(name, data);
+      }
+      const pdf = await lib.getDocument({ data: data.slice(0) }).promise; if (token !== V.token) return;
+      V.pdf = pdf; V.pages = pdf.numPages; $("vInfo").textContent = `PDF · ${pdf.numPages} str.`;
+      const first = await pdf.getPage(1), ratio = first.getViewport({ scale: 1 }).height / first.getViewport({ scale: 1 }).width;
+      const w = $("vBody").clientWidth - 28; V.width = w;
+      $("vBody").innerHTML = Array.from({ length: pdf.numPages }, (_, i) =>
+        `<div class="v-page" id="vp-${i + 1}" data-p="${i + 1}" style="width:${w}px;height:${Math.round(w * ratio)}px"></div>`).join("");
+      V.observer = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) renderPdfPage(+e.target.dataset.p, token); }),
+                                            { root: $("vBody"), rootMargin: "600px 0px" });
+      $("vBody").querySelectorAll(".v-page").forEach(el => V.observer.observe(el));
+    } else {
+      const d = await api("/api/documents/" + encodeURIComponent(name) + "/text"); if (token !== V.token) return;
+      V.pages = d.pages.length; $("vInfo").textContent = `text · ${d.pages.length} ${d.pages.length === 1 ? "část" : "str."}`;
+      $("vBody").innerHTML = d.pages.map(pg => `<div class="v-page v-text" id="vp-${pg.page}">` +
+        (d.pages.length > 1 ? `<span class="pno">Strana ${pg.page}</span>` : "") +
+        pg.text.split("\n").map(l => /^#{1,6}\s/.test(l) ? `<span class="ln h">${esc(l.replace(/^#{1,6}\s+/, ""))}</span>` : `<span class="ln">${esc(l)}</span>`).join("") + `</div>`).join("");
+      d.pages.forEach(pg => markItems([...$("vp-" + pg.page).querySelectorAll(".ln")], pg.page));
+    }
+    if (V.excerpts.length) focusExcerpt(V.cur);
+  } catch (err) {
+    if (token === V.token) $("vBody").innerHTML = `<p class="v-msg">Náhled se nepodařilo načíst: ${esc(err.message || String(err))}<br>
+      <a href="${fileUrl(name)}" target="_blank" rel="noopener">Otevřít originál v nové záložce</a></p>`;
+  }
+}
+
+// Panel změnil šířku (okno, otočení telefonu) → PDF překreslit v nové šířce, zůstat u stejného úryvku
+new ResizeObserver(() => {
+  clearTimeout(V.resizeTimer);
+  V.resizeTimer = setTimeout(() => {
+    if (!V.pdf || !$("app").classList.contains("viewer-open")) return;
+    const w = $("vBody").clientWidth - 28;
+    if (Math.abs(w - (V.width || 0)) > 30) { const [n, ex] = V.args; openViewer(n, ex, V.excerpts[V.cur]?.n ?? 0); }
+  }, 250);
+}).observe($("vBody"));
+
+function closeViewer() { V.token++; V.observer?.disconnect(); $("app").classList.remove("viewer-open"); }
+$("vClose").addEventListener("click", closeViewer);
+$("vPrev").addEventListener("click", () => focusExcerpt(V.cur - 1));
+$("vNext").addEventListener("click", () => focusExcerpt(V.cur + 1));
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !document.querySelector("dialog[open]")) closeViewer(); });
+
+// Úryvky dokumentu z odpovědi: ty citované v textu odpovědi (+ ten, na který se kliklo); když žádný, všechny
+function excerptsFor(msg, source, focusN) {
+  const cites = (msg?._cites || []).filter(c => c.source === source);
+  const used = new Set((msg?.dataset.answer || "").match(/\d+/g) ? cited(msg.dataset.answer) : []);
+  const pick = cites.filter(c => used.has(c.n) || c.n === focusN);
+  return pick.length ? pick : cites;
+}
+function cited(text) {
+  const out = new Set();
+  for (const m of text.matchAll(/\[(\d+(?:\s*[,;]\s*\d+)*)\]/g)) m[1].split(/\s*[,;]\s*/).forEach(n => out.add(+n));
+  return [...out];
+}
+
+// Kliky: štítek citace v odpovědi, „Otevřít dokument“ / „Zobrazit v dokumentu“ ve zdrojích, 📄 v seznamu dokumentů
+document.addEventListener("click", e => {
+  const t = e.target.closest?.("[data-view], [data-view-doc], [data-view-n], .cite[data-n]");
+  if (!t) return;
+  const msg = t.closest(".msg");
+  if (t.dataset.view) { openViewer(t.dataset.view, [], 0); return; }
+  if (t.dataset.viewDoc) { openViewer(t.dataset.viewDoc, excerptsFor(msg, t.dataset.viewDoc, -1)); return; }
+  const n = +(t.dataset.viewN || t.dataset.n);
+  const c = (msg?._cites || []).find(x => x.n === n);
+  if (c) openViewer(c.source, excerptsFor(msg, c.source, n), n);
+});
+
+
+api("/api/me").then(r => { if (r.user) $("who").textContent = r.user; }).catch(() => {});
+restoreSettings();
+loadDocs();
+loadConfig().then(updatePill);
+loadHistory();
+{
+  const p = new URLSearchParams(location.search);
+  if (p.get("scope")) setScope(p.get("scope"));
+  if (p.get("view")) openViewer(p.get("view"), [], 0);
+  if (p.has("scope") || p.has("view")) window.history.replaceState(null, "", "/");   // „history“ je tu pole konverzace
+}
+updatePill(); autosize();
+</script>
+</body>
+</html>

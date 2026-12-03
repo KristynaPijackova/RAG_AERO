@@ -1,0 +1,236 @@
+{
+ "books": [
+  {
+   "id": "pp",
+   "title": "Pýcha a předsudek",
+   "author": "Jane Austenová, 1813"
+  },
+  {
+   "id": "lr",
+   "title": "Pán prstenů",
+   "author": "J. R. R. Tolkien, 1954–1955"
+  },
+  {
+   "id": "st",
+   "title": "Saturnin",
+   "author": "Zdeněk Jirotka, 1942"
+  },
+  {
+   "id": "mp",
+   "title": "Malý princ",
+   "author": "Antoine de Saint-Exupéry, 1943"
+  }
+ ],
+ "chunks": [
+  {
+   "id": "pp1",
+   "book": "pp",
+   "title": "O knize",
+   "text": "Román Jane Austenové vyšel v roce 1813. Odehrává se na anglickém venkově kolem roku 1800 a točí se kolem sňatků, peněz, společenského postavení a ukvapených prvních dojmů. Pracovní název knihy byl První dojmy."
+  },
+  {
+   "id": "pp2",
+   "book": "pp",
+   "title": "Rodina Bennetových",
+   "text": "Bennetovi žijí na statku Longbourn u městečka Meryton v hrabství Hertfordshire. Pan Bennet je ironický a raději se zavírá v knihovně, paní Bennetová se hlavně snaží provdat dcery. Mají pět dcer: Jane, Elizabeth, Mary, Kitty (Catherine) a Lydii. Statek může zdědit jen mužský příbuzný, takže po smrti pana Benneta připadne bratranci, panu Collinsovi."
+  },
+  {
+   "id": "pp3",
+   "book": "pp",
+   "title": "Elizabeth Bennetová",
+   "text": "Elizabeth je druhá nejstarší dcera, chytrá, vtipná a otcova oblíbenkyně. Ráda soudí lidi rychle podle prvního dojmu. Právě její předsudek vůči panu Darcymu, který ji na plese urazil, je jedním z hlavních motivů knihy."
+  },
+  {
+   "id": "pp4",
+   "book": "pp",
+   "title": "Pan Darcy",
+   "text": "Fitzwilliam Darcy je bohatý gentleman, majitel panství Pemberley v Derbyshiru s příjmem deset tisíc liber ročně. Na plese v Merytonu působí pyšně a odmítne tančit s Elizabeth. Má mladší sestru Georgianu, o kterou se stará. Jeho tetou je lady Catherine de Bourghová."
+  },
+  {
+   "id": "pp5",
+   "book": "pp",
+   "title": "Bingley a Jane",
+   "text": "Charles Bingley, Darcyho přítel, si pronajme nedaleké sídlo Netherfield a zamiluje se do nejstarší Jane Bennetové. Jeho sestry Caroline a paní Hurstová spolu s Darcym ho od Jane odradí a Bingley odjede do Londýna. Na konci knihy se k Jane vrátí a vezmou se."
+  },
+  {
+   "id": "pp6",
+   "book": "pp",
+   "title": "Pan Collins a Charlotte",
+   "text": "Pan Collins je úlisný farář, kterého podporuje lady Catherine z Rosingsu. Přijede do Longbournu a požádá o ruku Elizabeth, ta ho odmítne. Za pár dní se zasnoubí s její přítelkyní Charlotte Lucasovou, která si ho bere z rozumu kvůli zajištění."
+  },
+  {
+   "id": "pp7",
+   "book": "pp",
+   "title": "George Wickham",
+   "text": "Wickham je okouzlující důstojník a syn správce panství Darcyho otce. Elizabeth namluví, že mu Darcy ublížil. Ve skutečnosti se kdysi pokusil uprchnout s patnáctiletou Georgianou kvůli jejímu věnu. Později uteče s nejmladší Lydií Bennetovou. Darcy tajně zaplatí jeho dluhy a zařídí, aby si Lydii vzal."
+  },
+  {
+   "id": "pp8",
+   "book": "pp",
+   "title": "Dvě nabídky k sňatku",
+   "text": "Darcy poprvé požádá Elizabeth o ruku v Hunsfordu v Kentu. Ona ho odmítne a vyčte mu, jak rozdělil Jane a Bingleyho a jak se zachoval k Wickhamovi. Darcy jí pak v dopise vysvětlí pravdu. Při návštěvě Pemberley se strýcem a tetou Gardinerovými Elizabeth změní názor. Lady Catherine se snaží sňatku zabránit, ale druhou Darcyho nabídku Elizabeth přijme."
+  },
+  {
+   "id": "lr1",
+   "book": "lr",
+   "title": "O knize",
+   "text": "Pán prstenů od J. R. R. Tolkiena vyšel v letech 1954 až 1955 ve třech svazcích: Společenstvo Prstenu, Dvě věže a Návrat krále. Děj se odehrává ve Středozemi. Jeden prsten vytvořil Temný pán Sauron, aby ovládl ostatní prsteny moci."
+  },
+  {
+   "id": "lr2",
+   "book": "lr",
+   "title": "Frodo Pytlík",
+   "text": "Frodo je hobit z Kraje. Od svého staršího příbuzného Bilba zdědí kouzelný prsten a sídlo Dno pytle. Čaroděj Gandalf zjistí, že jde o Sauronův Jeden prsten. Frodo se ujme úkolu odnést ho do Mordoru a zničit v ohni Hory osudu."
+  },
+  {
+   "id": "lr3",
+   "book": "lr",
+   "title": "Hobiti z družiny",
+   "text": "Froda doprovázejí tři hobiti: Samvěd Křepelka, jeho zahradník a nejvěrnější přítel, a bratranci Smělmír Brandorád, zvaný Smíšek, a Peregrin Bral, zvaný Pipin."
+  },
+  {
+   "id": "lr4",
+   "book": "lr",
+   "title": "Společenstvo Prstenu",
+   "text": "Na radě u Elronda v Roklince vznikne Společenstvo Prstenu o devíti členech: čtyři hobiti, čaroděj Gandalf, hraničář Aragorn, elf Legolas, trpaslík Gimli a Boromir z Gondoru."
+  },
+  {
+   "id": "lr5",
+   "book": "lr",
+   "title": "Gandalf",
+   "text": "Gandalf Šedý je čaroděj a rádce Svobodných národů. V dolech Morie se na mostě Khazad-dûmu postaví balrogovi a zřítí se s ním do hlubin. Později se vrátí jako Gandalf Bílý."
+  },
+  {
+   "id": "lr6",
+   "book": "lr",
+   "title": "Aragorn",
+   "text": "V hostinci v Hůrce se hobiti setkají s hraničářem, kterému se říká Chodec. Je to Aragorn, dědic Isildura. Na konci války je korunován králem Gondoru a Arnoru a vezme si Arwen, dceru Elronda."
+  },
+  {
+   "id": "lr7",
+   "book": "lr",
+   "title": "Legolas a Gimli",
+   "text": "Legolas je elf z Temného hvozdu a výborný lukostřelec. Gimli, syn Glóina, je trpaslík. Elfové a trpaslíci si tradičně nedůvěřují, ale z Legolase a Gimliho se během výpravy stanou nejlepší přátelé."
+  },
+  {
+   "id": "lr8",
+   "book": "lr",
+   "title": "Boromir a Faramir",
+   "text": "Boromir a Faramir jsou synové Denethora, správce Gondoru. Boromir chce prsten použít k obraně své země a pokusí se ho Frodovi vzít. Brzy toho lituje a zemře při obraně Smíška a Pipina před skřety. Jeho bratr Faramir prstenu odolá."
+  },
+  {
+   "id": "lr9",
+   "book": "lr",
+   "title": "Glum a Hora osudu",
+   "text": "Glum, dříve Sméagol, vlastnil prsten stovky let. Vede Froda a Sama do Mordoru, ale zradí je u obří pavoučice Odumly. Na Hoře osudu Frodo podlehne a prsten si nasadí. Glum mu ho ukousne i s prstem, zakopne a spadne s ním do ohně. Prsten je zničen a Sauron padne."
+  },
+  {
+   "id": "lr10",
+   "book": "lr",
+   "title": "Rohan a Pelennorská pole",
+   "text": "Théoden, král Rohanu, se zbaví vlivu Sarumana a jeho rádce Grímy Červivce. Rohan ubrání Helmův žleb. V bitvě na Pelennorských polích bojuje Théodenova neteř Éowyn v přestrojení za muže a s pomocí Smíška zabije Pána Nazgûlů."
+  },
+  {
+   "id": "lr11",
+   "book": "lr",
+   "title": "Saruman a entové",
+   "text": "Saruman Bílý zradí a sídlí ve věži Orthank v Železném pasu, kde chová vojsko skřetů. Smíšek a Pipin uprchnou do lesa Fangorn a potkají enta Stromovouse. Entové pak Železný pas zničí."
+  },
+  {
+   "id": "lr12",
+   "book": "lr",
+   "title": "Návrat a odchod",
+   "text": "Po válce se hobiti vrátí do Kraje a vyženou z něj Sarumanovy lidi. Sam si vezme Růženu Chaloupkovou. Frodo se z ran nikdy úplně nezotaví a nakonec s Bilbem, Gandalfem a elfy odpluje z Šedých přístavů na západ."
+  },
+  {
+   "id": "st1",
+   "book": "st",
+   "title": "O knize",
+   "text": "Saturnin je humoristický román Zdeňka Jirotky z roku 1942. Vypráví ho v první osobě mladý muž, Saturninův zaměstnavatel. Kniha se inspiruje anglickým humorem a postavou dokonalého sluhy."
+  },
+  {
+   "id": "st2",
+   "book": "st",
+   "title": "Saturnin",
+   "text": "Saturnin je sluha s nevšední fantazií a zálibou v dobrodružství. Je dokonale zdvořilý a vážný, ale do poklidného života svého pána neustále vnáší zmatek a neobvyklé situace. Vypravěč ho přijme do služby a brzy zjistí, že klidný život skončil."
+  },
+  {
+   "id": "st3",
+   "book": "st",
+   "title": "Dědeček",
+   "text": "Vypravěčův dědeček je čilý starý pán s ostrým, ironickým humorem. Vlastní dům na venkově, kde se většina postav sejde. Saturnina si oblíbí a rád sleduje, jak si poradí s nevítanými příbuznými."
+  },
+  {
+   "id": "st4",
+   "book": "st",
+   "title": "Teta Kateřina a Milouš",
+   "text": "Teta Kateřina je panovačná příbuzná, která se zajímá hlavně o dědečkův majetek. Její syn Milouš je rozmazlený, líný a otravný. Saturnin oba nemá rád a s vážnou tváří na ně vymýšlí různé kousky."
+  },
+  {
+   "id": "st5",
+   "book": "st",
+   "title": "Doktor Vlach",
+   "text": "Doktor Vlach je lékař a rodinný přítel. Rád vypráví dlouhé historky a filozofuje o životě. Jeho vyprávění patří k nejznámějším humorným pasážím knihy."
+  },
+  {
+   "id": "st6",
+   "book": "st",
+   "title": "Slečna Barbora",
+   "text": "Slečna Barbora je sebevědomá, sportovně založená mladá žena. Vypravěč se do ní postupně zamiluje a jejich vztah je jednou z hlavních linek příběhu."
+  },
+  {
+   "id": "st7",
+   "book": "st",
+   "title": "Povodeň",
+   "text": "Během pobytu v dědečkově domě přijde velká voda. Rozvodněná řeka strhne most a dům je na čas odříznutý od světa. Postavy jsou nuceny vydržet spolu, což vede k mnoha komickým situacím."
+  },
+  {
+   "id": "mp1",
+   "book": "mp",
+   "title": "O knize",
+   "text": "Malý princ je kniha Antoina de Saint-Exupéryho z roku 1943 s autorovými ilustracemi. Vypravěčem je pilot, který nouzově přistane na Sahaře a setká se tam s malým princem z jiné planety."
+  },
+  {
+   "id": "mp2",
+   "book": "mp",
+   "title": "Planetka B 612",
+   "text": "Malý princ žije na malinké planetce, které astronomové říkají B 612. Má na ní tři sopky, dvě činné a jednu vyhaslou, a každé ráno musí vytrhávat výhonky baobabů, aby planetku nerozervaly. Jednou se díval na západ slunce čtyřiačtyřicetkrát za den."
+  },
+  {
+   "id": "mp3",
+   "book": "mp",
+   "title": "Růže",
+   "text": "Na planetce vyroste krásná, ale marnivá růže se čtyřmi trny. Malý princ se o ni stará, ale její rozmary ho trápí, a tak se rozhodne planetku opustit. Teprve později pochopí, že ji měl soudit podle činů, ne podle slov."
+  },
+  {
+   "id": "mp4",
+   "book": "mp",
+   "title": "Šest planet",
+   "text": "Než dorazí na Zemi, navštíví malý princ šest planetek. Na první žije král, který vydává jen rozumné rozkazy. Na druhé domýšlivec, který chce jen obdiv. Na třetí pijan, který pije, aby zapomněl, že se stydí za pití. Na čtvrté byznysmen, který počítá hvězdy a myslí si, že mu patří. Na páté lampář, který každou minutu rozsvěcí a zhasíná lampu. Na šesté zeměpisec, který nikdy neopustí stůl a poradí mu navštívit Zemi."
+  },
+  {
+   "id": "mp5",
+   "book": "mp",
+   "title": "Had a zahrada růží",
+   "text": "Na Zemi potká malý princ nejdřív hada, který mu řekne, že ho jednou může poslat zpátky domů. Později najde zahradu plnou růží a je smutný, protože si myslel, že jeho růže je jediná na světě."
+  },
+  {
+   "id": "mp6",
+   "book": "mp",
+   "title": "Liška",
+   "text": "Liška naučí malého prince, co znamená ochočit si někoho: vytvořit pouto, díky kterému je ten druhý jedinečný. Prozradí mu tajemství, že to podstatné vidíme jen srdcem, ne očima, a že jsme navždy odpovědní za to, co jsme si ochočili. Princ pochopí, že jeho růže je jedinečná."
+  },
+  {
+   "id": "mp7",
+   "book": "mp",
+   "title": "Pilot a kresby",
+   "text": "Pilot jako dítě nakreslil hroznýše, který spolkl slona, ale dospělí v obrázku viděli klobouk. Malý princ ho hned na poušti požádá, aby mu nakreslil beránka. Pilot nakonec nakreslí bedýnku a řekne, že beránek je uvnitř. Spolu pak v poušti najdou studnu."
+  },
+  {
+   "id": "mp8",
+   "book": "mp",
+   "title": "Návrat domů",
+   "text": "Po roce na Zemi se malý princ rozhodne vrátit ke své růži. Nechá se uštknout hadem, protože jeho tělo je na cestu domů příliš těžké. Ráno pilot jeho tělo nenajde a věří, že se princ vrátil na svou planetku."
+  }
+ ]
+}

@@ -1,0 +1,17 @@
+{
+  "retrieval_only": true,
+  "judges": ["correctness", "groundedness"],
+  "chunking": [
+    {"strategy": "fixed", "size": 2000, "overlap": 300, "enrich": "title"},
+    {"strategy": "tokens", "size": 512, "overlap": 128, "enrich": "title"},
+    {"strategy": "headings", "size": 1500, "overlap": 200, "enrich": "title"},
+    {"strategy": "sentences", "size": 1200, "overlap": 200, "enrich": "none"}
+  ],
+  "search": [
+    {"mode": "hybrid_semantic", "top_k": 5},
+    {"mode": "hybrid", "top_k": 5},
+    {"mode": "hybrid", "top_k": 5, "vector_weight": 2.0},
+    {"mode": "vector", "top_k": 5}
+  ],
+  "restore": {"strategy": "fixed", "size": 2000, "overlap": 300, "enrich": "title"}
+}

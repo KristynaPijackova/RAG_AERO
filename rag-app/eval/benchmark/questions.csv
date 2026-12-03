@@ -1,0 +1,34 @@
+id;typ;otazka;ocekavana_odpoved;zdroj;fakta
+B01;fakt;Kdo může povolit výjimku ze směrnice o bezpečnosti na provozní ploše?;Vedoucí směny provozu, písemně.;bezpecnost-provozni-plochy;vedoucí směny provozu|písemně
+B02;fakt;Jak dlouho předem se podává žádost o výjimku z pravidel provozní plochy a na jakém formuláři?;Nejméně 3 pracovní dny předem na formuláři VYJ-01.;bezpecnost-provozni-plochy;3 pracovní dny|VYJ-01
+B03;výjimka;Co když výjimku z pravidel na provozní ploše potřebuji okamžitě, protože hrozí škoda?;V naléhavých případech ji ústně povolí dispečer, písemně se doloží do 24 hodin.;bezpecnost-provozni-plochy;ústně dispečer|do 24 hodin
+B04;tabulka;Jakou rychlostí se smí jezdit na odbavovacím stání?;10 km/h (v zimním provozu 5 km/h).;bezpecnost-provozni-plochy;Odbavovací stání 10 km/h
+B05;tabulka;Jak rychle smím jet blíž než 15 metrů od letadla a co musím mít zapnuté?;5 km/h se zapnutým výstražným majákem.;bezpecnost-provozni-plochy;5 km/h|výstražným majákem
+B06;výjimka;Musí hasičská záchranná služba při zásahu dodržovat rychlostní limity na provozní ploše?;Ne, při zásahu limity dodržovat nemusí.;bezpecnost-provozni-plochy;nemusí dodržovat vozidla hasičské záchranné služby
+B07;postup;Jaký je celý postup, když na provozní ploše zjistím únik paliva?;Zastavit motor, ohlásit na dispečink 2000, ohradit 10 m, zamezit vstupu, sorpční materiál, nečistit sám, hlášení podle čl. 8.;bezpecnost-provozni-plochy;Zastaví motor vozidla|lince 2000|nejméně 10 metrů|Zamezí vstupu|sorpčním materiálem|vyčká příjezdu hasičské|vyplní hlášení o události
+B08;postup;Mám po úniku paliva na provozní ploše uklidit kontaminovaný materiál sám?;Ne, vyčká se příjezdu hasičské záchranné služby.;bezpecnost-provozni-plochy;Neodstraňuje kontaminovaný materiál sám
+B09;fakt;Jaká je nejvyšší rychlost na obslužných komunikacích při zimním provozu?;20 km/h.;bezpecnost-provozni-plochy;snižuje na 20 km/h
+B10;fakt;Do kdy a na jakém formuláři se hlásí bezpečnostní událost na provozní ploše?;Do 2 hodin na formuláři BEZ-03.;bezpecnost-provozni-plochy;do 2 hodin|BEZ-03
+B11;fakt;Od kdy platí směrnice o bezpečnosti na provozní ploše a kterou směrnici ruší?;Od 1. 3. 2025, ruší S-12/2021.;bezpecnost-provozni-plochy;1. 3. 2025|S-12/2021
+B12;fakt;Na jak dlouho mi mohou odebrat oprávnění k řízení na provozní ploše?;Na 1 až 6 měsíců, při opakovaném překročení rychlosti o víc než 10 km/h trvale.;bezpecnost-provozni-plochy;1 až 6 měsíců
+B13;postup;Jak mám ráno spustit odbavovací pás OP-200?;Kontrola pásu, vypínač ZAP, kontrolka READY, přihlášení, TARA, zkušební štítek, test předání.;odbavovaci-pas-op200;polohy ZAP|kontrolka READY|osobním číslem|tlačítkem TARA|zkušební štítek|tlačítka PŘEDAT
+B14;fakt;Jaká je nejvyšší hmotnost zavazadla, které odbavím u přepážky s pásem OP-200?;32 kg.;odbavovaci-pas-op200;32 kg
+B15;tabulka;Co znamená chyba E02 na odbavovacím pásu a jak ji vyřeším?;Přetížení vážicí části nad 50 kg – odebrat zavazadlo, počkat 5 s, nulovat TARA.;odbavovaci-pas-op200;nad 50 kg|vyčkejte 5 sekund
+B16;tabulka;Co mám dělat při chybě E04 na odbavovacím pásu?;Vytisknout štítek znovu, při trvání ruční odbavení a servis.;odbavovaci-pas-op200;Výpadek čtečky štítků|ručního odbavení
+B17;postup;Jak odbavím lyže?;Jako nadrozměrné: zvážit, příznak NADROZMĚR, štítek a oranžový pruh, nepředávat na pás, cestující k přepážce v hale B.;odbavovaci-pas-op200;příznakem NADROZMĚR|oranžový pruh|hale B
+B18;fakt;Jak často a jak se čistí optická čidla odbavovacího pásu?;Jednou týdně v pondělí ranní směnu, suchou utěrkou.;odbavovaci-pas-op200;Jednou týdně|suchou utěrkou
+B19;tabulka;Jakou barvu karty potřebuji pro práci v třídírně zavazadel?;Červenou (SRA).;pristupova-prava;Červená
+B20;fakt;Kdo schvaluje žádost o přístupovou kartu?;Vedoucí útvaru žadatele a bezpečnostní manažer.;pristupova-prava;vedoucí útvaru|bezpečnostní manažer
+B21;fakt;Co mám udělat, když ztratím svou zaměstnaneckou přístupovou kartu, a kolik zaplatím?;Do 1 hodiny nahlásit na linku 2222, náhradní karta 500 Kč.;pristupova-prava;do 1 hodiny|2222|500 Kč
+B22;výjimka;Můžu dostat přístupovou kartu bez bezpečnostního školení?;Jen dočasnou kartu na max. 30 dní a s doprovodem.;pristupova-prava;dočasná karta|30 dní|doprovodu
+B23;fakt;Na jak dlouho se vydává přístupová karta?;Nejdéle na 5 let.;pristupova-prava;5 let
+B24;fakt;Co se stane s přístupovými právy, která dlouho nepoužívám?;Po 90 dnech se pozastaví, obnova na formuláři PP-02.;pristupova-prava;90 dní|PP-02
+B25;tabulka;Kde mají parkovat směnoví zaměstnanci?;V zóně P3.;parkoviste-zamestnancu;P3
+B26;tabulka;Kolik zaplatí dodavatel za parkování na parkovišti zaměstnanců?;150 Kč za každý započatý den v zóně P5.;parkoviste-zamestnancu;150 Kč
+B27;postup;Jak probíhá odtah vozidla z parkoviště zaměstnanců?;Fotodokumentace, kontakt držitele, po 30 min odtah, odstavná plocha u brány 4, vyzvednutí po úhradě.;parkoviste-zamestnancu;fotodokumentaci|kontaktovat držitele|do 30 minut|brány 4|po úhradě
+B28;záměna;Kolik stojí odtah vozidla zaměstnance?;2 500 Kč (ne 3 500 Kč jako u cestujících).;parkoviste-zamestnancu;2 500 Kč
+B29;záměna;Jakou rychlostí se smí jezdit v hangáru údržby?;5 km/h.;bezpecnost-hangar;rychlost vozidel v hangáru je 5 km/h
+B30;záměna;Jaké je maximum hmotnosti zavazadla u samoobslužného kiosku?;23 kg.;samoobsluzny-kiosk;23 kg
+B31;záměna;Do kdy se musí nahlásit ztráta návštěvní karty?;Do 30 minut.;navstevy-a-doprovod;do 30 minut
+B32;nevi;Kolik dní dovolené mají zaměstnanci letiště?;NEVÍ;;
+B33;nevi;Jaké je heslo k wifi pro cestující?;NEVÍ;;

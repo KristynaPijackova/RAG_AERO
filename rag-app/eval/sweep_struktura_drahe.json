@@ -1,0 +1,56 @@
+{
+  "retrieval_only": false,
+  "judges": [
+    "correctness",
+    "groundedness"
+  ],
+  "chunking": [
+    {
+      "strategy": "fixed",
+      "size": 2000,
+      "overlap": 300,
+      "enrich": "title"
+    },
+    {
+      "strategy": "structure",
+      "size": 1500,
+      "overlap": 0,
+      "enrich": "title"
+    },
+    {
+      "strategy": "structure",
+      "size": 1500,
+      "overlap": 0,
+      "enrich": "llm"
+    },
+    {
+      "strategy": "semantic",
+      "size": 1500,
+      "enrich": "title"
+    },
+    {
+      "strategy": "propositions",
+      "size": 3000,
+      "enrich": "title"
+    }
+  ],
+  "search": [
+    {
+      "mode": "hybrid_semantic",
+      "top_k": 3,
+      "expand_refs": true
+    },
+    {
+      "mode": "hybrid_semantic",
+      "top_k": 3,
+      "expand_refs": true,
+      "llm_rerank": true
+    },
+    {
+      "mode": "hybrid_semantic",
+      "top_k": 3,
+      "expand_refs": true,
+      "answer_check": "fix"
+    }
+  ]
+}
