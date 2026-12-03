@@ -200,8 +200,15 @@ _validity_lock = threading.Lock()
 
 
 def invalidate_validity() -> None:
-    """Po změně dokumentů nebo karty se platnost spočítá znovu při dalším dotazu."""
+    """Po změně dokumentů nebo karty se platnost spočítá znovu při dalším dotazu (a graf vazeb se postaví znovu)."""
     _validity["at"] = 0.0
+    from . import graph
+    graph.invalidate()
+
+
+def _source_scoped(filter: str | None) -> bool:
+    """Je filtr omezený na jeden dokument (případně s jeho přílohami) – viz build_filter(source=…)?"""
+    return (filter or "").startswith(("source eq", "search.in(source,"))
 
 
 def validity_map() -> dict[str, dict]:
@@ -223,7 +230,7 @@ def validity_map() -> dict[str, dict]:
 def validity_filter(filter: str | None, source: str | None = None) -> str | None:
     """RAG_SUPERSEDED=hide: k filtru přidá vyřazení nahrazených předpisů. Ne při dotazu na jeden dokument
     – kdo se výslovně ptá na starou verzi, má ji dostat (s varováním)."""
-    if cfg.SUPERSEDED != "hide" or source or (filter or "").startswith("source eq"):
+    if cfg.SUPERSEDED != "hide" or source or _source_scoped(filter):
         return filter
     old = [n for n, st in validity_map().items() if st["state"] == "superseded" and "|" not in n]
     if not old:
@@ -429,7 +436,11 @@ def build_filter(doc_type: str | None = None, odata: str | None = None, source: 
     📖 Filtry: https://learn.microsoft.com/azure/search/search-filters"""
     parts = []
     if source:
-        parts.append(f"source eq '{_quote(source)}'")
+        # dotaz na předpis prohledá i jeho přílohy (samostatné soubory, app/graph.py) – jen z cache grafu
+        from . import graph
+        family = [s for s in graph.related_sources(source) if "|" not in s] if graph.WITH_ATTACHMENTS else [source]
+        parts.append(f"search.in(source, '{'|'.join(_quote(s) for s in family)}', '|')" if len(family) > 1
+                     else f"source eq '{_quote(source)}'")
     if doc_type:
         parts.append(f"doc_type eq '{_quote(doc_type)}'")
     if odata:
@@ -1241,7 +1252,7 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
     hits, used = search(query, **params)
     used += scan_note
     prev = previous_sources(history) if interp["follow_up"] and cfg.FOLLOWUP_PREV_SOURCES else []
-    if prev and not (filter or "").startswith("source eq"):
+    if prev and not _source_scoped(filter):
         # navazující otázka: přimíchat úryvky z předpisů, které citovala předchozí odpověď
         scoped = " and ".join(p for p in [f"search.in(source, '{'|'.join(_quote(s) for s in prev)}', '|')", filter] if p)
         prev_hits, _ = search(query, **{**params, "filter": scoped})

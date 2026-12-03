@@ -54,6 +54,10 @@ OPEN_PATHS = {"/api/health"}           # pro kontroly dostupnosti
 ADMIN = [Depends(auth.require_admin)]
 app.include_router(auth.router)        # /auth/login, /auth/callback, /auth/logout, /auth/odhlaseno
 
+# Graf vazeb mezi předpisy (app/graph.py): odkazy, přílohy, dopad změny – stránka /vazby, /api/graph*
+from . import graph  # noqa: E402
+app.include_router(graph.router)
+
 _NO_ROLE_HTML = """<!doctype html><meta charset="utf-8"><title>Přístup odepřen</title>
 <body style="font:16px/1.6 system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 16px">
 <h1 style="font-size:22px">Nemáte přístup do aplikace</h1>

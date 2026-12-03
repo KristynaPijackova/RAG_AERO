@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vazby předpisů – RAG chatbot</title>
+<script src="/static/role.js"></script>
+<style>
+  /* Graf vazeb mezi předpisy (app/graph.py): co ovlivní změna předpisu, přílohy, odkazy, problémy. Vzhled jako Dokumenty. */
+  :root {
+    --bg: #ffffff; --side: #f9f9f8; --panel: #ffffff; --hover: #efefed; --text: #1f1f1e; --muted: #6b6b68;
+    --border: #e5e5e2; --bubble: #f2f2f0; --accent: #0b6bcb; --accent-soft: #e8f1fb; --btn: #1f1f1e; --btn-text: #ffffff;
+    --error: #b3261e; --ok: #1a7f37; --warn: #9a6700; --att: #8250df;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #212121; --side: #171717; --panel: #2a2a2a; --hover: #2f2f2f; --text: #ececec; --muted: #a3a3a3;
+      --border: #383838; --bubble: #303030; --accent: #6cb0f5; --accent-soft: #1f2e40; --btn: #ececec; --btn-text: #171717;
+      --error: #ff8a80; --ok: #56d364; --warn: #e3b341; --att: #c297ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.6 "Segoe UI", system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+  button, input, select { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+  .top { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--side); flex-wrap: wrap; }
+  .logo { width: 30px; height: 30px; border-radius: 8px; background: var(--btn); color: var(--btn-text); display: grid; place-items: center; font-weight: 700; font-size: 14px; }
+  .top h1 { font-size: 16px; margin: 0; flex: 1; }
+  .back { border: 1px solid var(--border); border-radius: 999px; padding: 5px 14px; font-size: 14px; color: var(--text); background: var(--panel); }
+  .back:hover { background: var(--hover); text-decoration: none; }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 24px 16px 60px; display: flex; flex-direction: column; gap: 20px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+  .card h2 { margin: 0; font-size: 17px; }
+  .card h3 { margin: 0 0 6px; font-size: 14.5px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 0; }
+  .stats { display: flex; gap: 22px; flex-wrap: wrap; }
+  .stat b { display: block; font-size: 22px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .stat span { font-size: 12.5px; color: var(--muted); }
+  .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .bar input[type=search], .bar select, .adm select { padding: 7px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
+  .bar input[type=search] { width: 420px; max-width: 100%; }
+  .btn { border: 1px solid var(--border); background: var(--panel); border-radius: 999px; padding: 6px 14px; cursor: pointer; font-size: 14px; }
+  .btn:hover { background: var(--hover); }
+  .btn.primary { background: var(--btn); color: var(--btn-text); border-color: var(--btn); font-weight: 600; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .code { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); margin-right: 6px; white-space: nowrap; }
+  .vbadge { display: inline-block; font-size: 12px; color: var(--warn); border: 1px solid currentColor; border-radius: 6px; padding: 0 6px; margin-left: 6px; }
+  .vbadge.future { color: var(--muted); }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  ul.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  ul.list li { background: var(--bubble); border-radius: 10px; padding: 8px 12px; font-size: 14px; }
+  ul.list li .sub { display: block; font-size: 12.5px; color: var(--muted); }
+  ul.list li .where { display: block; font-size: 12.5px; color: var(--muted); font-style: italic; margin-top: 2px; }
+  .lvl { font-size: 12px; font-weight: 600; color: var(--muted); margin: 10px 0 4px; text-transform: uppercase; letter-spacing: .03em; }
+  .warn { color: var(--warn); } .err { color: var(--error); }
+  .doclink { cursor: pointer; color: var(--accent); background: none; border: 0; padding: 0; text-align: left; font-weight: 600; }
+  .doclink:hover { text-decoration: underline; }
+  .empty { color: var(--muted); font-size: 14px; }
+  #svg { width: 100%; height: 460px; border: 1px solid var(--border); border-radius: 12px; background: var(--side); touch-action: none; }
+  #svg text { font-size: 11.5px; fill: var(--text); pointer-events: none; }
+  #svg .node { cursor: pointer; }
+  #svg .node circle { stroke-width: 2; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
+  .legend i { display: inline-block; width: 22px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 5px; }
+  .adm { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; align-items: end; }
+  .adm label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); min-width: 0; }
+  .adm select { width: 100%; }
+  @media (max-width: 720px) { .adm { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="logo" aria-hidden="true">LP</div>
+  <h1>Vazby předpisů</h1>
+  <a class="back" href="/dokumenty">Dokumenty</a>
+  <a class="back" href="/zmeny">Změny v předpisu</a>
+  <a class="back" href="/">← Zpět do chatu</a>
+  <a class="back" href="/auth/logout" data-logout hidden>Odhlásit</a>
+</header>
+
+<main class="wrap">
+  <section class="card" aria-labelledby="hSum">
+    <div class="bar" style="justify-content:space-between">
+      <h2 id="hSum">Graf vazeb</h2>
+      <button class="btn" id="refresh" type="button">Přepočítat</button>
+    </div>
+    <p class="hint">Vazby se hledají v textu dokumentů v indexu: kódy jiných předpisů („podle LP-SD-007“, „ruší směrnici S-12/2021“),
+      formuláře, seznamy příloh a „Příloha č. 1 k …“. Odkaz na nahrazený předpis nebo předpis, který v indexu chybí, je v Problémech.</p>
+    <div class="stats" id="stats"><span class="hint">Načítám…</span></div>
+  </section>
+
+  <section class="card" aria-labelledby="hDoc">
+    <h2 id="hDoc">Co ovlivní změna předpisu</h2>
+    <div class="bar">
+      <input type="search" id="pick" list="docs" placeholder="Kód nebo název předpisu…" aria-label="Předpis">
+      <datalist id="docs"></datalist>
+      <label class="hint">Hloubka <select id="depth"><option value="1">1 – přímé odkazy</option><option value="2" selected>2</option><option value="3">3</option></select></label>
+    </div>
+    <div id="detail"><p class="empty">Vyberte předpis.</p></div>
+  </section>
+
+  <section class="card" aria-labelledby="hGraph" id="graphCard" hidden>
+    <h2 id="hGraph">Okolí předpisu</h2>
+    <svg id="svg" role="img" aria-label="Graf vazeb vybraného předpisu"></svg>
+    <div class="legend">
+      <span><i style="border-color:var(--accent)"></i>odkazuje na</span>
+      <span><i style="border-color:var(--att)"></i>příloha</span>
+      <span><i style="border-color:var(--muted);border-top-style:dotted"></i>nahrazuje</span>
+      <span><i style="border-color:var(--warn)"></i>odkaz na nahrazený předpis</span>
+      <span><i style="border-color:var(--error);border-top-style:dashed"></i>chybí v indexu</span>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="hProb">
+    <h2 id="hProb">Problémy</h2>
+    <div id="problems"><p class="empty">Načítám…</p></div>
+  </section>
+
+  <section class="card admin-only" aria-labelledby="hAdm">
+    <h2 id="hAdm">Ruční nastavení přílohy</h2>
+    <p class="hint">Když automatika přílohu nepozná (nebo ji spojí špatně): vyberte dokument a předpis, ke kterému patří.
+      Ručně nastavené vazby se ukládají do <code>_rag-meta/vazby.json</code>.</p>
+    <div class="adm">
+      <label>Dokument (příloha)<select id="admChild"></select></label>
+      <label>Je přílohou předpisu<select id="admParent"></select></label>
+      <div class="bar"><button class="btn primary" id="admSave" type="button">Uložit</button>
+        <button class="btn" id="admAuto" type="button" title="Smazat ruční nastavení a nechat rozhodnout automatiku">Automaticky</button></div>
+    </div>
+    <p class="hint" id="admMsg"></p>
+  </section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+let G = null, NODES = {}, CUR = null;
+
+function nodeName(n) {
+  if (!n) return "";
+  if (n.kind === "missing") return `${n.label} (chybí v indexu)`;
+  if (n.kind === "form") return `formulář ${n.label}`;
+  return n.code && n.title && !n.title.includes(n.code) ? `${n.code} – ${n.title}` : (n.title || n.label || n.id);
+}
+function docHtml(id, extra = "") {
+  const n = NODES[id] || { id, label: id };
+  const v = n.validity ? `<span class="vbadge ${n.validity.state === "future" ? "future" : ""}">${esc(n.validity.label)}</span>` : "";
+  const name = n.kind === "doc" ? `<button class="doclink" type="button" data-doc="${esc(id)}">${esc(nodeName(n))}</button>` : `<b>${esc(nodeName(n))}</b>`;
+  return `${name}${v}${n.kind === "doc" && n.title !== id ? `<span class="sub">${esc(id)}${n.owner ? " · garant: " + esc(n.owner) : ""}</span>` : ""}${extra}`;
+}
+function whereHtml(where) {
+  return (where || []).slice(0, 3).map(w => `<span class="where">${esc([w.place, w.page && !String(w.place).startsWith("str.") ? "str. " + w.page : ""].filter(Boolean).join(", "))}: ${esc(w.snippet)}</span>`).join("");
+}
+
+async function load(refresh = false) {
+  $("#stats").innerHTML = '<span class="hint">Načítám…</span>';
+  const r = await fetch("/api/graph" + (refresh ? "?refresh=true" : ""));
+  if (!r.ok) { $("#stats").innerHTML = `<span class="err">Graf se nepodařilo načíst: ${esc((await r.json().catch(() => ({}))).detail || r.status)}</span>`; return; }
+  G = await r.json();
+  NODES = Object.fromEntries(G.nodes.map(n => [n.id, n]));
+  const s = G.stats;
+  $("#stats").innerHTML = [["documents", "dokumentů"], ["refs", "odkazů mezi předpisy"], ["attachments", "příloh (samostatné soubory)"],
+    ["forms", "formulářů"], ["stale", "odkazů na nahrazený předpis"], ["missing", "předpisů mimo index"]]
+    .map(([k, l]) => `<div class="stat"><b>${s[k] ?? 0}</b><span>${l}</span></div>`).join("") +
+    `<div class="stat"><b style="font-size:13px;font-weight:400;padding-top:6px">${new Date(G.built).toLocaleString("cs-CZ")}</b><span>sestaveno</span></div>`;
+  const docs = G.nodes.filter(n => n.kind === "doc").sort((a, b) => nodeName(a).localeCompare(nodeName(b), "cs"));
+  $("#docs").innerHTML = docs.map(n => `<option value="${esc(n.id)}">${esc(nodeName(n))}</option>`).join("");
+  const opts = docs.map(n => `<option value="${esc(n.id)}">${esc(nodeName(n))}</option>`).join("");
+  $("#admChild").innerHTML = opts;
+  $("#admParent").innerHTML = '<option value="">— není příloha —</option>' + opts;
+  drawProblems();
+  const want = new URLSearchParams(location.search).get("doc") || CUR;
+  if (want && NODES[want]) select(want);
+}
+
+function drawProblems() {
+  const p = G.problems || [];
+  if (!p.length) { $("#problems").innerHTML = '<p class="empty">Žádné odkazy na nahrazené ani chybějící předpisy.</p>'; return; }
+  const stale = p.filter(x => x.kind === "stale"), miss = p.filter(x => x.kind === "missing");
+  const li = x => `<li>${docHtml(x.from)}<span class="sub ${x.kind === "stale" ? "warn" : "err"}">` +
+    (x.kind === "stale" ? `odkazuje na ${esc(x.codes.join(", "))} – platí ${esc(nodeName(NODES[x.to]))}` : `odkazuje na ${esc(x.code)}, který v indexu není`) +
+    `</span>${whereHtml(x.where)}</li>`;
+  $("#problems").innerHTML = `<div class="cols">` +
+    `<div><h3 class="warn">Odkaz na nahrazený předpis / starší revizi (${stale.length})</h3><ul class="list">${stale.map(li).join("") || '<li class="empty">žádné</li>'}</ul></div>` +
+    `<div><h3 class="err">Předpis chybí v indexu (${miss.length})</h3><ul class="list">${miss.map(li).join("") || '<li class="empty">žádné</li>'}</ul></div></div>`;
+}
+
+async function select(id) {
+  CUR = id;
+  $("#pick").value = id;
+  history.replaceState(null, "", "?doc=" + encodeURIComponent(id));
+  $("#detail").innerHTML = '<p class="empty">Načítám…</p>';
+  const r = await fetch(`/api/graph/impact?doc=${encodeURIComponent(id)}&depth=${$("#depth").value}`);
+  if (!r.ok) { $("#detail").innerHTML = `<p class="err">${esc((await r.json().catch(() => ({}))).detail || r.status)}</p>`; return; }
+  const d = await r.json();
+  const levels = {};
+  for (const a of d.affected) (levels[a.level] ||= []).push(a);
+  const affected = Object.keys(levels).length ? Object.entries(levels).map(([lvl, items]) =>
+    `<div class="lvl">${lvl === "1" ? "Odkazují přímo" : `Nepřímo (${lvl}. úroveň)`}</div><ul class="list">` +
+    items.map(a => `<li>${docHtml(a.doc, `<span class="sub">${lvl === "1" ? "" : "přes " + esc(nodeName(NODES[a.via])) + " · "}uvádí ${esc((a.codes || []).join(", "))}` +
+      `${a.stale ? ' · <span class="warn">odkazuje na starší revizi</span>' : ""}</span>`)}${whereHtml(a.where)}</li>`).join("") + "</ul>").join("")
+    : '<p class="empty">Na tento předpis (ani na jeho přílohy) žádný jiný dokument v indexu neodkazuje.</p>';
+  const owners = [...new Set(d.affected.map(a => a.owner).filter(Boolean))];
+  const listed = (d.doc.attachments_listed || []).filter(a => !a.doc);
+  const atts = d.attachments.map(a => `<li>${docHtml(a.id, `<span class="sub">${esc(a.how)}</span>`)}</li>`).join("") +
+    listed.map(a => `<li><b>Příloha ${esc(a.n)} – ${esc(a.name)}</b><span class="sub">${a.internal ? `uvnitř dokumentu, str. ${esc(a.page)}` : `uvedena v seznamu příloh (str. ${esc(a.page)}), samostatný soubor nenalezen`}</span></li>`).join("");
+  const refs = d.references.map(e => `<li>${docHtml(e.to, `<span class="sub">${e.kind === "replaces" ? "nahrazuje" : e.kind === "form" ? "používá formulář" : "uvádí " + esc(e.codes.join(", "))}` +
+    `${e.stale ? ' · <span class="warn">odkaz na nahrazený předpis / starší revizi</span>' : ""}</span>`)}${whereHtml(e.where)}</li>`).join("");
+  const n = d.doc;
+  $("#detail").innerHTML =
+    `<div>${docHtml(n.id)}</div>` +
+    (d.parent ? `<p class="hint">Tento dokument je přílohou předpisu ${docHtml(d.parent.id)} – změnu posuzujte spolu s ním.</p>` : "") +
+    (d.replaced_by.length ? `<p class="hint warn">Nahrazen: ${d.replaced_by.map(x => esc(nodeName(x))).join(", ")}</p>` : "") +
+    `<div class="cols"><div><h3>Ovlivněné dokumenty (${d.affected.length})</h3>${affected}` +
+    (owners.length ? `<p class="hint" style="margin-top:8px">Garanti k informování: ${owners.map(esc).join(", ")}</p>` : "") + `</div>` +
+    `<div><h3>Přílohy</h3>${atts ? `<ul class="list">${atts}</ul>` : '<p class="empty">Žádné přílohy.</p>'}` +
+    `<h3 style="margin-top:14px">Odkazuje na</h3>${refs ? `<ul class="list">${refs}</ul>` : '<p class="empty">Na žádný jiný předpis neodkazuje.</p>'}</div></div>`;
+  drawGraph(id);
+  if ($("#admChild").querySelector(`option[value="${CSS.escape(id)}"]`)) {
+    $("#admChild").value = id;
+    $("#admParent").value = n.attachment_of || "";
+  }
+}
+
+// --- Graf okolí: jednoduchá silová simulace v SVG (bez knihoven) ---
+function drawGraph(id) {
+  const svg = $("#svg"), card = $("#graphCard");
+  const ids = new Set([id]);
+  const near = G.edges.filter(e => e.from === id || e.to === id);
+  near.forEach(e => { ids.add(e.from); ids.add(e.to); });
+  // přílohy sousedů + rodič přílohy
+  G.edges.filter(e => e.kind === "attachment" && (ids.has(e.from))).forEach(e => ids.add(e.to));
+  const edges = G.edges.filter(e => ids.has(e.from) && ids.has(e.to));
+  card.hidden = ids.size < 2;
+  if (card.hidden) return;
+  const W = svg.clientWidth || 900, H = 460;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const nodes = [...ids].map((k, i) => ({ id: k, n: NODES[k] || { label: k, kind: "missing" },
+    x: k === id ? W / 2 : W / 2 + Math.cos(i * 2.4) * 160, y: k === id ? H / 2 : H / 2 + Math.sin(i * 2.4) * 140, vx: 0, vy: 0 }));
+  const by = Object.fromEntries(nodes.map(n => [n.id, n]));
+  for (let it = 0; it < 300; it++) {
+    for (const a of nodes) for (const b of nodes) {
+      if (a === b) continue;
+      const dx = a.x - b.x, dy = a.y - b.y, d2 = Math.max(dx * dx + dy * dy, 100), f = 2600 / d2;
+      a.vx += dx * f / Math.sqrt(d2); a.vy += dy * f / Math.sqrt(d2);
+    }
+    for (const e of edges) {
+      const a = by[e.from], b = by[e.to], dx = b.x - a.x, dy = b.y - a.y, d = Math.max(Math.hypot(dx, dy), 1), f = (d - 130) * 0.02;
+      a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f;
+    }
+    for (const n of nodes) {
+      n.vx += (W / 2 - n.x) * 0.004; n.vy += (H / 2 - n.y) * 0.004;
+      if (n.id === id) { n.vx = n.vy = 0; continue; }
+      n.x = Math.min(W - 40, Math.max(40, n.x + n.vx * 0.5)); n.y = Math.min(H - 24, Math.max(24, n.y + n.vy * 0.5));
+      n.vx *= 0.6; n.vy *= 0.6;
+    }
+  }
+  const color = e => e.kind === "attachment" ? "var(--att)" : e.kind === "replaces" ? "var(--muted)"
+    : (NODES[e.to]?.kind === "missing") ? "var(--error)" : e.stale ? "var(--warn)" : "var(--accent)";
+  const dash = e => e.kind === "replaces" ? "2 4" : NODES[e.to]?.kind === "missing" ? "6 4" : "";
+  const defs = `<defs>${["accent", "att", "muted", "warn", "error"].map(c => `<marker id="m-${c}" viewBox="0 0 10 10" refX="22" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--${c})"/></marker>`).join("")}</defs>`;
+  const lines = edges.map(e => { const a = by[e.from], b = by[e.to], c = color(e);
+    return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${c}" stroke-width="1.6" stroke-dasharray="${dash(e)}" marker-end="url(#m-${c.slice(6, -1)})"><title>${esc(e.kind === "attachment" ? "příloha – " + e.label : e.kind === "replaces" ? "nahrazuje" : "uvádí " + e.codes.join(", "))}</title></line>`; }).join("");
+  const circles = nodes.map(o => {
+    const n = o.n, r = o.id === id ? 13 : n.kind === "form" ? 5 : 9;
+    const fill = n.kind === "missing" ? "var(--bg)" : n.kind === "form" ? "var(--muted)" : n.validity?.state === "superseded" ? "var(--warn)" : o.id === id ? "var(--accent)" : "var(--panel)";
+    const stroke = n.kind === "missing" ? "var(--error)" : n.attachment_of ? "var(--att)" : "var(--accent)";
+    const label = n.kind === "doc" ? (n.code || n.title || o.id) : n.label;
+    return `<g class="node" data-doc="${n.kind === "doc" ? esc(o.id) : ""}"><circle cx="${o.x}" cy="${o.y}" r="${r}" fill="${fill}" stroke="${stroke}" ${n.kind === "missing" ? 'stroke-dasharray="3 2"' : ""}/>` +
+      `<text x="${o.x}" y="${o.y + r + 13}" text-anchor="middle">${esc(String(label).slice(0, 34))}</text><title>${esc(nodeName(n))}</title></g>`;
+  }).join("");
+  svg.innerHTML = defs + lines + circles;
+}
+
+document.addEventListener("click", e => {
+  const t = e.target.closest("[data-doc]");
+  if (t && t.dataset.doc) { e.preventDefault(); select(t.dataset.doc); window.scrollTo({ top: $("#hDoc").offsetTop - 10, behavior: "smooth" }); }
+});
+$("#pick").addEventListener("change", () => { const v = $("#pick").value.trim(); if (NODES[v]) select(v); });
+$("#depth").addEventListener("change", () => CUR && select(CUR));
+$("#refresh").addEventListener("click", async () => { $("#refresh").disabled = true; await load(true); $("#refresh").disabled = false; });
+
+async function admin(body) {
+  $("#admMsg").textContent = "Ukládám…";
+  const r = await fetch("/api/graph/attachment", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) { $("#admMsg").textContent = "Nepovedlo se: " + ((await r.json().catch(() => ({}))).detail || r.status); return; }
+  $("#admMsg").textContent = "Uloženo, přepočítávám graf…";
+  await load(true);
+  $("#admMsg").textContent = "Uloženo.";
+}
+$("#admSave").addEventListener("click", () => {
+  const child = $("#admChild").value, parent = $("#admParent").value;
+  if (child && child === parent) { $("#admMsg").textContent = "Dokument nemůže být přílohou sám sebe."; return; }
+  admin({ child, parent: parent || null });
+});
+$("#admAuto").addEventListener("click", () => admin({ child: $("#admChild").value, auto: true }));
+
+load();
+</script>
+</body>
+</html>
