@@ -691,10 +691,10 @@ def expand_attachments(query: str, hits: list[dict], params: dict, max_extra: in
                 targets.setdefault(s, i)
     if not targets:
         return hits, 0
-    flt = f"search.in(source, '{'|'.join(_quote(s) for s in targets)}', '|') and is_card ne true"
+    flt = f"search.in(source, '{'|'.join(_quote(s) for s in targets)}', '|') and is_card ne true and is_changes ne true"
     try:
         found, _ = search(query, **{**params, "top_k": max_extra, "filter": flt})
-    except az.AzureError as e:
+    except Exception as e:
         log.warning("Úryvky z příloh se nepodařilo dohledat: %s", e)
         return hits, 0
     ids = {h["id"] for h in hits}
@@ -1282,6 +1282,7 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
         if scan_hits is not None:
             scan_hits, used = _explore(question, scan_hits, _scan_label(scan_info),
                                        "cut" if explore_mode != "off" else "off")
+            scan_hits, used = _scan_attachments(interp["query"], source, scan_hits, used, mode)
             return scan_hits, used, [interp["query"]]
         scan_note = " (celý dokument ne: " + scan_info.get("reason", "?") + ")"
         if rewrite == "multi":
@@ -1331,6 +1332,24 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
     hits, used = _post_process(hits, used, expand, neighbors)
     hits, used = _with_attachments(query, hits, used, params, filter)
     return hits, used, [query]
+
+
+def _scan_attachments(query: str, source: str, hits: list[dict], used: str, mode: str | None) -> tuple[list[dict], str]:
+    """Průchod celým dokumentem (doc_scan) čte jen dokument sám. Má-li dokument přílohy jako samostatné soubory
+    (graf vazeb), přidá se k výsledku i nejlepších RAG_EXPAND_ATTACHMENTS úryvků z nich (jedno vyhledání)."""
+    from . import graph
+    extra = [s for s in graph.related_sources(source) if s != source and "|" not in s] if graph.WITH_ATTACHMENTS else []
+    if not extra or graph.ATTACH_EXTRA <= 0:
+        return hits, used
+    flt = f"search.in(source, '{'|'.join(_quote(s) for s in extra)}', '|') and is_card ne true and is_changes ne true"
+    try:
+        found, _ = search(query, mode=mode, top_k=graph.ATTACH_EXTRA, filter=flt)
+    except Exception as e:
+        log.warning("Úryvky z příloh se nepodařilo dohledat: %s", e)
+        return hits, used
+    ids = {h["id"] for h in hits}
+    found = [{**h, "@explore": f"příloha / související dokument k {source}"} for h in found if h["id"] not in ids]
+    return hits + found, (f"{used} + přílohy ({len(found)})" if found else used)
 
 
 def _with_attachments(query: str, hits: list[dict], used: str, params: dict, filter: str | None) -> tuple[list[dict], str]:

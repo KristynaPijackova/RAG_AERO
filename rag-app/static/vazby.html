@@ -164,7 +164,7 @@ async function load(refresh = false) {
   const docs = G.nodes.filter(n => n.kind === "doc").sort((a, b) => nodeName(a).localeCompare(nodeName(b), "cs"));
   $("#docs").innerHTML = docs.map(n => `<option value="${esc(n.id)}">${esc(nodeName(n))}</option>`).join("");
   const opts = docs.map(n => `<option value="${esc(n.id)}">${esc(nodeName(n))}</option>`).join("");
-  $("#admChild").innerHTML = opts;
+  $("#admChild").innerHTML = '<option value="">— vyberte dokument —</option>' + opts;
   $("#admParent").innerHTML = '<option value="">— není příloha —</option>' + opts;
   drawProblems();
   const want = new URLSearchParams(location.search).get("doc") || CUR;
@@ -176,7 +176,7 @@ function drawProblems() {
   if (!p.length) { $("#problems").innerHTML = '<p class="empty">Žádné odkazy na nahrazené ani chybějící předpisy.</p>'; return; }
   const stale = p.filter(x => x.kind === "stale"), miss = p.filter(x => x.kind === "missing");
   const li = x => `<li>${docHtml(x.from)}<span class="sub ${x.kind === "stale" ? "warn" : "err"}">` +
-    (x.kind === "stale" ? `odkazuje na ${esc(x.codes.join(", "))} – platí ${esc(nodeName(NODES[x.to]))}` : `odkazuje na ${esc(x.code)}, který v indexu není`) +
+    (x.kind === "stale" ? `odkazuje na ${esc(x.codes.join(", "))} – platí ${esc(nodeName(NODES[x.current || x.to]))}` : `odkazuje na ${esc(x.code)}, který v indexu není`) +
     `</span>${whereHtml(x.where)}</li>`;
   $("#problems").innerHTML = `<div class="cols">` +
     `<div><h3 class="warn">Odkaz na nahrazený předpis / starší revizi (${stale.length})</h3><ul class="list">${stale.map(li).join("") || '<li class="empty">žádné</li>'}</ul></div>` +
@@ -286,12 +286,17 @@ async function admin(body) {
   await load(true);
   $("#admMsg").textContent = "Uloženo.";
 }
+$("#admChild").addEventListener("change", () => { $("#admParent").value = NODES[$("#admChild").value]?.attachment_of || ""; });
 $("#admSave").addEventListener("click", () => {
   const child = $("#admChild").value, parent = $("#admParent").value;
-  if (child && child === parent) { $("#admMsg").textContent = "Dokument nemůže být přílohou sám sebe."; return; }
+  if (!child) { $("#admMsg").textContent = "Vyberte dokument."; return; }
+  if (child === parent) { $("#admMsg").textContent = "Dokument nemůže být přílohou sám sebe."; return; }
   admin({ child, parent: parent || null });
 });
-$("#admAuto").addEventListener("click", () => admin({ child: $("#admChild").value, auto: true }));
+$("#admAuto").addEventListener("click", () => {
+  if (!$("#admChild").value) { $("#admMsg").textContent = "Vyberte dokument."; return; }
+  admin({ child: $("#admChild").value, auto: true });
+});
 
 load();
 </script>

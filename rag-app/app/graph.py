@@ -107,12 +107,38 @@ def build(chunks: list[dict], cards: list[dict], manual: dict[str, str] | None =
         if not d.get("code") and not re.search(r"(?i)p[rř][ií]loh", name) \
                 and (m := CODE_LP.search(re.sub(r"\.[A-Za-z0-9]+$", "", name))):
             d["code"] = validity.norm_code(m.group(0))
-    status = validity.compute([d for d in docs.values() if d.get("code")], today)
+
+    first: dict[str, list[str]] = {}                   # první dva úseky dokumentu (hlavička přílohy)
+    for ch in sorted(chunks, key=lambda c: (c["source"], c.get("chunk") or 0)):
+        if len(first.setdefault(ch["source"], [])) < 2:
+            first[ch["source"]].append(ch.get("content") or "")
+    att_head = {name: m for name, texts in first.items() if (m := ATT_OF.search("\n".join(texts)[:3000]))}
+
+    # Příloha často nese v kartě kód svého předpisu („Příloha č. 1 k LP-AB-010“, soubor LP-AB-010_Priloha_1.pdf).
+    # Takový dokument se kódem nesmí vydávat za předpis: nepatří do převodu kód → dokument ani do platnosti.
+    def looks_attachment(name: str, d: dict) -> bool:
+        return bool(re.search(r"(?i)p[rř][ií]loh", name) or _plain(d.get("title") or "").startswith("priloha")
+                    or name in att_head)
+    main_codes, main_series = set(), set()
+    for name, d in docs.items():
+        if d.get("code") and not looks_attachment(name, d):
+            main_codes.add(validity.norm_code(d["code"]))
+            main_series.add((validity.series(d["code"]) or ("",))[0])
+    shadow = set()
+    for name, d in docs.items():
+        if not d.get("code") or not looks_attachment(name, d):
+            continue
+        n = validity.norm_code(d["code"])
+        head = att_head.get(name)
+        if n in main_codes or ((validity.series(n) or ("",))[0] or None) in main_series \
+                or (head and _norm(head.group(1)) == n):
+            shadow.add(name)
+    status = validity.compute([d for name, d in docs.items() if d.get("code") and name not in shadow], today)
 
     by_code: dict[str, str] = {}
     by_series: dict[str, list[str]] = {}
     for name, d in docs.items():
-        if not d.get("code"):
+        if not d.get("code") or name in shadow:
             continue
         n = validity.norm_code(d["code"])
         by_code[n] = name
@@ -129,9 +155,15 @@ def build(chunks: list[dict], cards: list[dict], manual: dict[str, str] | None =
             return hit, st.get("state") == "superseded"
         s = validity.series(n)
         if s and s[0] in by_series:
-            current = [x for x in by_series[s[0]] if status.get(x, {}).get("state") != "superseded"] or by_series[s[0]]
-            target = max(current, key=lambda x: validity.series(docs[x]["code"]) or ("", "", ""))
-            return target, bool(s[1]) and s[1] != (validity.series(docs[target]["code"]) or ("", ""))[1]
+            members = by_series[s[0]]
+            current = ([x for x in members if not status.get(x)]                      # platné
+                       or [x for x in members if status.get(x, {}).get("state") != "superseded"] or members)
+            rev = lambda c: (len(c), c)                                              # pořadí písmen revize: B < C < AA
+            target = max(current, key=lambda x: rev((validity.series(docs[x]["code"]) or ("", ""))[1]))
+            t_rev = (validity.series(docs[target]["code"]) or ("", ""))[1]
+            if s[1] and rev(s[1]) > rev(t_rev):
+                return None, False                     # cituje novější revizi, než je v indexu → „chybí v indexu“
+            return target, bool(s[1]) and rev(s[1]) < rev(t_rev)
         return None, False
 
     edges: dict[tuple, dict] = {}
@@ -242,15 +274,10 @@ def build(chunks: list[dict], cards: list[dict], manual: dict[str, str] | None =
                 it["page"] = max(pages)                  # kde příloha začíná
             if child and child not in attachment_of:
                 attachment_of[child] = (parent, f"seznam příloh: Příloha {it['n']}")
-    first = {}
-    for ch in sorted(chunks, key=lambda c: (c["source"], c.get("chunk") or 0)):
-        if len(first.setdefault(ch["source"], [])) < 2:
-            first[ch["source"]].append(ch.get("content") or "")
-    for child, texts in first.items():
+    for child, m in att_head.items():
         if child in attachment_of:
             continue
-        m = ATT_OF.search("\n".join(texts)[:3000])
-        if m and (parent := resolve(m.group(1))[0]) and parent != child:
+        if (parent := resolve(m.group(1))[0]) and parent != child:
             attachment_of[child] = (parent, f"text přílohy: „{' '.join(m.group(0).split())[:80]}“")
     for child in docs:
         if child in attachment_of or not re.search(r"(?i)p[rř][ií]loh", child):
@@ -333,6 +360,18 @@ def impact(g: dict, doc: str, depth: int = 2) -> dict:
                             and e["from"] in nodes]}
 
 
+def current_of(nodes: dict, node_id: str) -> str:
+    """Platný dokument místo nahrazeného (řetězem „nahrazen čím“), jinak dokument sám."""
+    seen = set()
+    while node_id in nodes and node_id not in seen:
+        seen.add(node_id)
+        v = nodes[node_id].get("validity") or {}
+        if v.get("state") != "superseded" or not v.get("by"):
+            break
+        node_id = v["by"]
+    return node_id
+
+
 def problems(g: dict) -> list[dict]:
     """Odkazy na nahrazené / starší revize a na předpisy, které v indexu nejsou."""
     nodes = {n["id"]: n for n in g["nodes"]}
@@ -345,7 +384,7 @@ def problems(g: dict) -> list[dict]:
             out.append({"kind": "missing", "from": e["from"], "code": t["label"], "where": e["where"]})
         elif e["stale"]:
             out.append({"kind": "stale", "from": e["from"], "to": e["to"], "codes": e["codes"],
-                        "to_label": t.get("label"), "where": e["where"]})
+                        "to_label": t.get("label"), "current": current_of(nodes, e["to"]), "where": e["where"]})
     return out
 
 
@@ -354,7 +393,7 @@ def cached() -> dict | None:
     RAG_GRAPH_TTL (či se změnily dokumenty), vrátí se to, co v paměti je (případně None), a na pozadí
     se postaví nový – projeví se od dalšího dotazu."""
     g = _cache.get("graph")
-    if not g or time.time() - _cache["at"] > TTL:
+    if not _fresh():
         _warm_async()
     return g
 
@@ -415,7 +454,8 @@ def context_note(source: str, max_refs: int = 6) -> str:
         if t.get("kind") == "missing":
             bad.append(f"{t['label']} (není v indexu)")
         elif e["stale"]:
-            bad.append(f"{', '.join(e['codes'])} (platí {name(t)})")
+            cur = nodes.get(current_of(nodes, e["to"]), t)
+            bad.append(f"{', '.join(e['codes'])} (platí {name(cur)})")
     if bad:
         parts.append("odkazuje na neplatné / chybějící předpisy: " + "; ".join(bad[:max_refs]))
     return " · ".join(parts)
@@ -425,23 +465,39 @@ def context_note(source: str, max_refs: int = 6) -> str:
 # Cache a data z indexu
 # =============================================================================
 
-_cache: dict = {"at": 0.0, "graph": None}
+# graph = poslední graf, until = do kdy platí, gen = počítadlo změn (invalidate), changed = čas poslední změny.
+# Změna dokumentu volá invalidate() ještě PŘED zápisem do indexu (rag.index_chunks / delete_source) a index se
+# projeví se zpožděním – graf postavený do SETTLE sekund po změně proto platí jen do konce této doby.
+SETTLE = 180
+_cache: dict = {"graph": None, "until": 0.0, "gen": 0, "changed": 0.0}
 _lock = threading.Lock()
 _warming = threading.Event()
 
 
 def invalidate() -> None:
-    _cache["at"] = 0.0
+    _cache["gen"] += 1
+    _cache["changed"] = time.time()
+    _cache["until"] = 0.0
+
+
+def _fresh() -> bool:
+    return bool(_cache["graph"]) and time.time() < _cache["until"]
 
 
 def load_manual() -> dict[str, str]:
+    """Ruční vazby z `_rag-meta/vazby.json`. Neexistující soubor = žádné; jiná chyba se vyhodí (ať se při ukládání
+    nepřepíšou všechny vazby jediným záznamem)."""
     from . import azure_clients as az
     try:
         data, _, _ = az.download_blob(MANUAL_BLOB)
-        m = json.loads(data or b"{}")
-        return m if isinstance(m, dict) else {}
-    except Exception:
-        return {}
+    except az.AzureError as e:
+        if e.status == 404:
+            return {}
+        raise
+    m = json.loads(data or b"{}")
+    if not isinstance(m, dict):
+        raise ValueError(f"{MANUAL_BLOB}: čekám objekt {{příloha: předpis}}")
+    return m
 
 
 def set_manual(child: str, parent: str | None) -> dict[str, str]:
@@ -467,23 +523,34 @@ def _index_chunks() -> list[dict]:
     from . import azure_clients as az
     out: list[dict] = []
     while True:
-        res = az.search({"search": "*", "filter": "is_card ne true", "select": "source,title,page,chunk,content,context",
-                         "top": 1000, "skip": len(out)})
+        # bez karet a záznamů změn (app/zmeny_rag.py) – jen text dokumentu
+        res = az.search({"search": "*", "filter": "is_card ne true and is_changes ne true",
+                         "select": "source,title,page,chunk,content,context", "top": 1000, "skip": len(out)})
         batch = res.get("value", [])
         out.extend(batch)
         if len(batch) < 1000:
-            return out
+            return [c for c in out if (c.get("chunk") or 0) >= 0]
 
 
 def get(force: bool = False) -> dict:
     """Graf z indexu, z cache RAG_GRAPH_TTL sekund."""
     from . import rag
     with _lock:
-        if force or not _cache["graph"] or time.time() - _cache["at"] > TTL:
-            t0 = time.time()
-            g = build(_index_chunks(), rag._cards(), load_manual())
+        if force or not _fresh():
+            t0, gen = time.time(), _cache["gen"]
+            until = t0 + TTL
+            try:
+                manual = load_manual()
+            except Exception as e:                       # graf i bez ručních vazeb, ale jen nakrátko
+                log.warning("Ruční vazby příloh (%s) se nepodařilo načíst: %s", MANUAL_BLOB, e)
+                manual, until = {}, t0 + 60
+            g = build(_index_chunks(), rag._cards(), manual)
             g["seconds"] = round(time.time() - t0, 1)
-            _cache.update(graph=g, at=time.time())
+            if t0 < _cache["changed"] + SETTLE:          # index se po změně ještě mohl nedopsat
+                until = min(until, _cache["changed"] + SETTLE)
+            if _cache["gen"] != gen:                     # během stavby se dokumenty změnily
+                until = 0.0
+            _cache.update(graph=g, until=until)
             log.info("Graf vazeb: %s (%.1f s)", g["stats"], g["seconds"])
         return _cache["graph"]
 
