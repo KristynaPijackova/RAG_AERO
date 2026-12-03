@@ -153,7 +153,7 @@ def save_turn(user: str, conv_id: str, question: str, result: dict, settings: di
                "turn": turn, "ts": _now(),
                "question": question, "answer": result.get("answer", ""), "mode": result.get("mode", ""),
                "citations": [_citation(c) for c in result.get("citations") or []],
-               "check": result.get("check"), "query": result.get("query"), "settings": settings or {}, "rating": None})
+               "check": result.get("check"), "query": result.get("query"), "followups": result.get("followups"), "settings": settings or {}, "rating": None})
     conv.update(turns=turn, updated=_now(), userName=user_name or conv.get("userName"))
     st.upsert(conv)
     return turn
@@ -168,7 +168,7 @@ def get_conversation(user: str, conv_id: str) -> dict | None:
     conv = st.get(user, conv_id)
     if not conv or conv.get("type") != "conv":
         return None
-    turns = [{k: t.get(k) for k in ("turn", "ts", "question", "answer", "mode", "citations", "check", "query", "rating",
+    turns = [{k: t.get(k) for k in ("turn", "ts", "question", "answer", "mode", "citations", "check", "query", "followups", "rating",
                                     "reason", "reason_document", "comment")}
              for t in st.turns(user, conv_id)]
     return {"id": conv_id, "title": conv.get("title"), "created": conv.get("created"), "updated": conv.get("updated"),

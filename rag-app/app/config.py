@@ -228,6 +228,12 @@ USE_PARENT = _bool("RAG_USE_PARENT", True)
 
 # --- Generování odpovědi ---------------------------------------------------------
 HISTORY_MESSAGES = _int("RAG_HISTORY_MESSAGES", 6)  # kolik předchozích zpráv konverzace posíláme
+# Návrhy navazujících otázek pod odpovědí (rag.suggest_followups): malý model (AZURE_OPENAI_REWRITE_DEPLOYMENT,
+# jinak hodnoticí) navrhne z otázky a nalezených úryvků otázky, na které úryvky odpovídají. Běží souběžně
+# s generováním odpovědi, takže ji skoro nezdrží. 0 = vypnuto. Evaluace je nevolá.
+FOLLOWUPS = _int("RAG_FOLLOWUPS", 3)
+FOLLOWUPS_CHARS = _int("RAG_FOLLOWUPS_CHARS", 700)      # kolik znaků z každého úryvku (nejvýš 8 úryvků) model dostane
+FOLLOWUPS_TIMEOUT = _float("RAG_FOLLOWUPS_TIMEOUT", 20.0)  # déle se po dokončení odpovědi nečeká
 MAX_COMPLETION_TOKENS = _int("RAG_MAX_COMPLETION_TOKENS", 4000)
 PROMPT_FILE = Path(os.getenv("RAG_PROMPT_FILE", str(Path(__file__).parent / "prompts" / "system.md")))
 
@@ -264,6 +270,7 @@ def as_dict() -> dict:
         "depth": DEPTH, "depth_modes": list(DEPTH_MODES),
         "explore": EXPLORE, "explore_modes": list(EXPLORE_MODES), "explore_rounds": EXPLORE_ROUNDS,
         "explore_max_extra": EXPLORE_MAX_EXTRA,
+        "followups": FOLLOWUPS,
         "history_messages": HISTORY_MESSAGES, "history_backend": "cosmos" if COSMOS_ENDPOINT else "memory",
         "prompt_file": str(PROMPT_FILE),
     }

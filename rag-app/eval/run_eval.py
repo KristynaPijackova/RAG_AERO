@@ -165,7 +165,7 @@ def evaluate(questions: list[dict], params: dict, *, judges: tuple[str, ...] = J
                            kontext=rag.build_messages(q["otazka"], hits)[-1]["content"])
                 sources = [h["source"] for h in hits]
             else:
-                res = rag.answer(q["otazka"], debug=True, **params)
+                res = rag.answer(q["otazka"], debug=True, followups=0, **params)
                 hits = res["debug"]["hits"]
                 sources = [c["source"] for c in res["citations"]]
                 context = res["debug"]["messages"][-1]["content"]

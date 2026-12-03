@@ -117,6 +117,7 @@ class ChatRequest(BaseModel):
     answer_check: Literal["off", "flag", "fix"] | None = None   # kontrola odpovědi proti úryvkům
     # Opakování po 👎 „správný dokument, špatná informace“: předchozí (chybná) odpověď → model hledá jinou informaci
     retry_of: str | None = Field(default=None, max_length=8000)
+    followups: int | None = Field(default=None, ge=0, le=5)   # počet návrhů navazujících otázek; 0 = nenavrhovat
     depth: Literal["fast", "thorough"] | None = None   # ⚡ rychlé (bez smyček) / 🔬 důkladné (dohledávání, celý dokument)
     explore: Literal["off", "cut", "llm"] | None = None   # dohledat okolí useknutých / neúplných úryvků
     doc_scan: Literal["auto", "off"] | None = None   # se `source`: projít celý dokument, když se vejde do kontextu
@@ -401,7 +402,7 @@ def _chat_params(req: ChatRequest) -> dict:
     return {"mode": req.mode, "top_k": req.top_k,
             "filter": rag.build_filter(doc_type=req.doc_type, source=source),
             "source": source, "doc_scan": req.doc_scan, "explore": req.explore, "depth": req.depth,
-            "retry_of": req.retry_of,
+            "retry_of": req.retry_of, "followups": req.followups,
             "debug": req.debug, "rewrite": req.rewrite, "vector_weight": req.vector_weight,
             "min_reranker_score": req.min_reranker_score, "expand_refs": req.expand_refs,
             "neighbors": req.neighbors, "llm_rerank_on": req.llm_rerank,
@@ -441,6 +442,8 @@ def chat_stream(req: ChatRequest, request: Request):
                     acc["answer"] = event.get("text", "")
                 elif t == "check":
                     acc["check"] = {k: v for k, v in event.items() if k != "type"}
+                elif t == "followups":
+                    acc["followups"] = event.get("items") or []
                 elif t == "done" and (saved := _save(request, req, acc)):
                     yield json.dumps({"type": "saved", "conversation": saved}, ensure_ascii=False) + "\n"
                 yield json.dumps(event, ensure_ascii=False, default=str) + "\n"

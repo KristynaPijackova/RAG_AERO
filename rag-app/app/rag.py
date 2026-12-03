@@ -1366,13 +1366,79 @@ def _check_mode(answer_check: str | None) -> str:
     return mode
 
 
+# =============================================================================
+# Návrhy navazujících otázek
+# =============================================================================
+
+FOLLOWUPS_PROMPT = """Navrhni nejvýš {n} krátké navazující otázky, které by uživatel mohl položit po své OTÁZCE.
+Pravidla:
+- každá otázka musí jít zodpovědět z ÚRYVKŮ – údaj, na který se ptá, v nich opravdu je,
+- jdi za rámec původní otázky: kdo odpovídá, lhůty a četnost, postup, podmínky a výjimky, sankce, související
+  předpisy; neptej se znovu na to, na co se už ptal,
+- piš z pohledu uživatele, v jazyce OTÁZKY, nejvýš 12 slov, bez čísel úryvků a bez „podle úryvku / dokumentu“,
+- nevymýšlej témata, která v úryvcích nejsou; když nic smysluplného není, vrať méně otázek nebo žádnou.
+Vrať pouze JSON {{"otazky": ["…"]}}."""
+
+
+def suggest_followups(question: str, hits: list[dict], n: int | None = None) -> list[str]:
+    """2–3 navazující otázky, na které nalezené úryvky odpovídají (1 volání malého modelu). Chyba → []."""
+    n = cfg.FOLLOWUPS if n is None else n
+    if n <= 0 or not hits:
+        return []
+    passages, seen = [], set()
+    for h in hits[:8]:
+        text = (h.get("content") or "")[:cfg.FOLLOWUPS_CHARS]
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        code = f", {h['doc_code']}" if h.get("doc_code") else ""
+        passages.append(f"({h.get('title') or h.get('source')}{code})\n{text}")
+    try:
+        raw = az.chat([{"role": "system", "content": FOLLOWUPS_PROMPT.format(n=n)},
+                       {"role": "user", "content": f"OTÁZKA: {question}\n\nÚRYVKY:\n\n" + "\n\n".join(passages)}],
+                      max_completion_tokens=1000, deployment=az.REWRITE_DEPLOYMENT or az.JUDGE_DEPLOYMENT or None)
+        m = re.search(r"\{.*\}", raw, re.DOTALL)
+        items = (json.loads(m.group(0)) if m else {}).get("otazky") or []
+    except Exception as e:
+        log.warning("Návrhy navazujících otázek selhaly: %s", e)
+        return []
+    out: list[str] = []
+    asked = question.strip().lower().rstrip("?")
+    for q in items if isinstance(items, list) else []:
+        q = " ".join(str(q).split()).strip(" -•")
+        if 5 <= len(q) <= 160 and q.lower().rstrip("?") != asked:
+            q = q if q.endswith("?") else q + "?"
+            if q not in out:
+                out.append(q)
+    return out[:n]
+
+
+def _start_followups(question: str, hits: list[dict], n: int | None) -> tuple[threading.Thread | None, dict]:
+    """Návrhy se počítají ve vlákně souběžně s generováním odpovědi; výsledek v box["items"]."""
+    box: dict = {}
+    n = cfg.FOLLOWUPS if n is None else n
+    if n <= 0 or not hits:
+        return None, box
+    t = threading.Thread(target=lambda: box.update(items=suggest_followups(question, hits, n)), daemon=True)
+    t.start()
+    return t, box
+
+
+def _finish_followups(t: threading.Thread | None, box: dict) -> list[str]:
+    if t is None:
+        return []
+    t.join(timeout=cfg.FOLLOWUPS_TIMEOUT)
+    return box.get("items") or []
+
+
 def answer(question: str, history: list[dict] | None = None, *, mode: str | None = None,
            top_k: int | None = None, filter: str | None = None, debug: bool = False,
            rewrite: str | None = None, vector_weight: float | None = None,
            min_reranker_score: float | None = None, expand_refs: bool | None = None,
            neighbors: int | None = None, llm_rerank_on: bool | None = None,
            answer_check: str | None = None, source: str | None = None, doc_scan: str | None = None,
-           explore: str | None = None, depth: str | None = None, retry_of: str | None = None) -> dict:
+           explore: str | None = None, depth: str | None = None, retry_of: str | None = None,
+           followups: int | None = None) -> dict:
     """Odpověď s citacemi. S debug=True vrací i dotazy, úryvky a zprávy poslané modelu.
     answer_check (off|flag|fix): výsledek kontroly je v result["check"]; u fix je v "answer" opravené znění."""
     check_mode = _check_mode(answer_check)
@@ -1389,6 +1455,7 @@ def answer(question: str, history: list[dict] | None = None, *, mode: str | None
         explore_mode=explore, hint=hint)
     mark_validity(hits)
     messages = build_messages(question, hits, history, hint)
+    fu = _start_followups(info.get("query") or question, hits, followups)
     result = {"answer": az.chat(messages, cfg.MAX_COMPLETION_TOKENS), "mode": used_mode,
               "citations": citations(hits), "query": info}
     if check_mode != "off":
@@ -1397,6 +1464,8 @@ def answer(question: str, history: list[dict] | None = None, *, mode: str | None
         result["check"] = check
     if debug:
         result["debug"] = _debug(messages, hits, filter, queries)
+    if (items := _finish_followups(*fu)):
+        result["followups"] = items
     return result
 
 
@@ -1407,7 +1476,8 @@ def answer_stream(question: str, history: list[dict] | None = None, *, mode: str
                   neighbors: int | None = None, llm_rerank_on: bool | None = None,
                   answer_check: str | None = None, source: str | None = None,
                   doc_scan: str | None = None, explore: str | None = None,
-                  depth: str | None = None, retry_of: str | None = None) -> Iterator[dict]:
+                  depth: str | None = None, retry_of: str | None = None,
+                  followups: int | None = None) -> Iterator[dict]:
     """Stejné jako answer(), ale po událostech: nejdřív `meta` (zdroje), pak `delta` (kousky textu), nakonec `done`.
     S kontrolou odpovědi přijde po posledním `delta` ještě `check` (výsledek) a u opravy předtím `replace`
     (celý opravený text, který nahradí streamovanou odpověď)."""
@@ -1431,6 +1501,7 @@ def answer_stream(question: str, history: list[dict] | None = None, *, mode: str
     mark_validity(hits)
     messages = build_messages(question, hits, history, hint)
     meta = {"type": "meta", "mode": used_mode, "citations": citations(hits), "answer_check": check_mode, "query": info}
+    fu = _start_followups(info.get("query") or question, hits, followups)
     if debug:
         meta["debug"] = _debug(messages, hits, filter, queries)
     yield meta
@@ -1444,4 +1515,6 @@ def answer_stream(question: str, history: list[dict] | None = None, *, mode: str
         if check["fixed"]:
             yield {"type": "replace", "text": fixed_text}
         yield {"type": "check", **check}
+    if (items := _finish_followups(*fu)):
+        yield {"type": "followups", "items": items}
     yield {"type": "done"}

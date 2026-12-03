@@ -653,7 +653,7 @@ def execute_run(rid: str, st=None) -> dict:
             res = None
             try:
                 with az.usage_meter() as u:
-                    res = rag.answer(s["question"], history, debug=True, **params)
+                    res = rag.answer(s["question"], history, debug=True, followups=0, **params)
                 usage["answer"] = u["prompt"] + u["completion"]
                 judged = None
                 if run["judge"]:

@@ -145,6 +145,10 @@
   .fb button:hover { background: var(--hover); color: var(--text); }
   .fb button.on { background: var(--accent-soft); color: var(--accent); }
   .fb svg { width: 16px; height: 16px; }
+  .fu { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .fu button { border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 999px;
+    padding: 5px 12px; font-size: 13px; cursor: pointer; text-align: left; }
+  .fu button:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
   .fb-why { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; font-size: 13px; }
   .fb-why .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
   .fb-why .chips button { border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 999px;
@@ -440,6 +444,7 @@
             <select id="answerCheck"><option value="off">ne</option><option value="flag">označit</option><option value="fix">opravit</option></select></div>
         </details>
         <label class="check"><input type="checkbox" id="stream" checked> Průběžná odpověď (streaming)</label>
+        <label class="check"><input type="checkbox" id="followups" checked> Navrhovat navazující otázky</label>
         <label class="check"><input type="checkbox" id="debug"> Debug: úryvky a prompt</label>
       </section>
 
@@ -687,7 +692,7 @@ document.querySelectorAll("dialog.dlg").forEach(d => d.addEventListener("click",
 
 // --- Nastavení (výchozí hodnoty z /api/config, volby uživatele v localStorage) ---
 const SETTINGS = ["mode", "topk", "docType", "stream", "debug", "strategy", "size", "overlap",
-                  "rewrite", "vweight", "minscore", "enrich", "expandRefs", "neighbors", "llmRerank", "answerCheck", "docScanMode", "explore", "depth"];
+                  "rewrite", "vweight", "minscore", "enrich", "expandRefs", "neighbors", "llmRerank", "answerCheck", "docScanMode", "explore", "depth", "followups"];
 let STRATEGIES = [], CFG = {};
 
 // Popisek a jednotka podle strategie (u "tokens" je délka v tokenech)
@@ -811,6 +816,7 @@ function chatBody(question, extra) {
                           neighbors: +$("neighbors").value || 0, llm_rerank: $("llmRerank").checked,
                           answer_check: $("answerCheck").value || null, doc_scan: $("docScanMode").value || null,
                           explore: $("explore").value || null, depth: $("depth").value || null,
+                          followups: $("followups").checked ? null : 0,
                           conversation_id: convId, ...(extra || {}) });
 }
 
@@ -913,6 +919,17 @@ const ICONS = {
   up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v11H3V10h4zM7 10l4-8a3 3 0 0 1 3 3v4h6a2 2 0 0 1 2 2.3l-1.4 8A2 2 0 0 1 18.6 21H7"/></svg>',
   down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 14V3h4v11h-4zM17 14l-4 8a3 3 0 0 1-3-3v-4H4a2 2 0 0 1-2-2.3l1.4-8A2 2 0 0 1 5.4 3H17"/></svg>',
 };
+// Návrhy navazujících otázek pod odpovědí (rag.suggest_followups); klik otázku rovnou položí
+function followupsHtml(items) {
+  return (items || []).length ? `<div class="fu">${items.map(q =>
+    `<button type="button" data-ask="${esc(q)}">${esc(q)}</button>`).join("")}</div>` : "";
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest?.(".fu button[data-ask]");
+  if (!b || busy) return;
+  $("q").value = b.dataset.ask; $("form").requestSubmit();
+});
+
 function feedbackHtml() {
   return `<div class="fb"><button data-copy title="Kopírovat odpověď" aria-label="Kopírovat odpověď">${ICONS.copy}</button>` +
     `<button data-fb="up" title="Dobrá odpověď" aria-label="Dobrá odpověď">${ICONS.up}</button>` +
@@ -938,6 +955,7 @@ async function askStream(question, pending, extra) {
       else if (ev.type === "delta") text += ev.text;
       else if (ev.type === "replace") text = ev.text;
       else if (ev.type === "check") meta = { ...meta, check: ev };
+      else if (ev.type === "followups") { meta = { ...meta, followups: ev.items }; continue; }
       else if (ev.type === "saved") meta = { ...meta, conversation: ev.conversation };
       else if (ev.type === "status") { pending.innerHTML = TYPING.replace("Hledám v dokumentech…", esc(ev.text)); continue; }
       else if (ev.type === "error") throw new Error(ev.message);
@@ -953,13 +971,14 @@ $("form").addEventListener("submit", async (e) => {
   if (!question) return;
   $("q").value = ""; busy = true; autosize();
   if (!convId) convId = newConvId();
+  document.querySelectorAll("#thread .fu").forEach(el => el.remove());
   addMessage("user", render(question) + (scope ? `<span class="scoped-note">🔎 jen v: ${esc(scope)}</span>` : ""));
   const pending = addMessage("bot", TYPING);
   try {
     const res = $("stream").checked
       ? await askStream(question, pending)
       : await api("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: chatBody(question) });
-    pending.innerHTML = render(res.answer, res.citations) + validityHtml(res.answer, res.citations) + checkHtml(res) + queryHtml(res.query) + sourcesHtml(res) + feedbackHtml();
+    pending.innerHTML = render(res.answer, res.citations) + validityHtml(res.answer, res.citations) + checkHtml(res) + queryHtml(res.query) + sourcesHtml(res) + feedbackHtml() + followupsHtml(res.followups);
     pending.dataset.question = question; pending.dataset.answer = res.answer; pending.dataset.mode = res.mode;
     pending._cites = res.citations || [];
     if (res.conversation) { pending.dataset.turn = res.conversation.turn; loadHistory(); }
@@ -998,7 +1017,8 @@ async function openConversation(id) {
     for (const t of c.turns) {
       addMessage("user", render(t.question));
       const m = addMessage("bot", render(t.answer, t.citations) + validityHtml(t.answer, t.citations) + checkHtml({ check: t.check }) + queryHtml(t.query) +
-        sourcesHtml({ citations: t.citations || [], mode: t.mode || "" }) + feedbackHtml());
+        sourcesHtml({ citations: t.citations || [], mode: t.mode || "" }) + feedbackHtml() +
+        (t === c.turns[c.turns.length - 1] ? followupsHtml(t.followups) : ""));
       Object.assign(m.dataset, { question: t.question, answer: t.answer, mode: t.mode || "", turn: t.turn, conv: id });
       m._cites = t.citations || [];
       if (t.rating) m.querySelector(`.fb button[data-fb="${t.rating}"]`)?.classList.add("on");
@@ -1093,7 +1113,7 @@ async function retryInDocument(question, wrongAnswer, doc) {
   try {
     const res = $("stream").checked ? await askStream(question, pending, extra)
       : await api("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: chatBody(question, extra) });
-    pending.innerHTML = render(res.answer, res.citations) + checkHtml(res) + queryHtml(res.query) + sourcesHtml(res) + feedbackHtml();
+    pending.innerHTML = render(res.answer, res.citations) + checkHtml(res) + queryHtml(res.query) + sourcesHtml(res) + feedbackHtml() + followupsHtml(res.followups);
     pending.dataset.question = question; pending.dataset.answer = res.answer; pending.dataset.mode = res.mode;
     pending._cites = res.citations || [];
     if (res.conversation) { pending.dataset.turn = res.conversation.turn; loadHistory(); }
