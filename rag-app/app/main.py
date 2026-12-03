@@ -22,7 +22,7 @@ from . import auth
 from . import azure_clients as az
 from . import config as cfg
 from . import rag
-from . import chunk_preview, history, nahled, trenink
+from . import chunk_preview, history, nahled, prompty, trenink
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("rag")
@@ -136,6 +136,8 @@ class ChatRequest(BaseModel):
     explore: Literal["off", "cut", "llm"] | None = None   # dohledat okolí useknutých / neúplných úryvků
     doc_scan: Literal["auto", "off"] | None = None   # se `source`: projít celý dokument, když se vejde do kontextu
     conversation_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{8,64}$")   # uložit do historie
+    # Osobní test promptů (stránka /prompty → „Testovat jen u mě“): {klíč: text}, platí jen pro tento dotaz
+    prompts: dict[str, str] | None = Field(default=None, max_length=20)
 
 
 class ExportRequest(BaseModel):
@@ -436,7 +438,7 @@ def chat(req: ChatRequest, request: Request):
         raise HTTPException(400, "Prázdná otázka")
     t0 = time.perf_counter()
     try:
-        with az.usage_meter() as usage:
+        with az.usage_meter() as usage, prompty.override(prompty.clean_overrides(req.prompts)):
             result = rag.answer(req.question.strip(), req.history, **_chat_params(req))
     except Exception as e:
         log.exception("chat")
@@ -462,6 +464,7 @@ def chat_stream(req: ChatRequest, request: Request):
         timing: dict = {}                                         # search_ms = zdroje, first_ms = první text, total_ms
         try:
             acc = {"answer": "", "citations": [], "mode": "", "_ops": {"usage": usage, "timing": timing}}
+            prompty.set_overrides(prompty.clean_overrides(req.prompts))   # az.metered převezme kontext i s nimi
             for event in az.metered(rag.answer_stream(req.question.strip(), req.history, **_chat_params(req)), usage):
                 t = event.get("type")
                 if t == "delta" and "first_ms" not in timing:
@@ -874,7 +877,7 @@ def citelnost_prompt():
             continue
         sources.append({"value": e, "label": citelnost.SOURCE_LABELS.get(e, e),
                         "paid": e in ("docintel", "cu")})
-    return {"prompt": citelnost.LLM_PROMPT, "output_format": citelnost.OUTPUT_FORMAT,
+    return {"prompt": prompty.get("citelnost"), "output_format": citelnost.OUTPUT_FORMAT,
             "max_prompt": citelnost.MAX_PROMPT, "max_context": citelnost.MAX_CONTEXT,
             "sources": sources, "default_extractor": cfg.EXTRACTOR}
 
@@ -1072,6 +1075,83 @@ def prices_reset(request: Request):
     except Exception as e:
         log.exception("reset ceníku")
         raise HTTPException(502, str(e))
+
+
+# --- Prompty (app/prompty.py, stránka /prompty) ----------------------------------------
+# Číst a navrhovat změny smí každý přihlášený, měnit platné prompty pro všechny jen Admin.
+# Osobní test běží v prohlížeči: chat posílá upravené prompty v ChatRequest.prompts.
+
+class PromptSaveRequest(BaseModel):
+    text: str = Field(max_length=prompty.MAX_CHARS + 1000)
+    note: str | None = Field(default=None, max_length=prompty.MAX_MESSAGE)
+
+
+class PromptProposalRequest(BaseModel):
+    key: str = Field(max_length=50)
+    text: str = Field(max_length=prompty.MAX_CHARS + 1000)
+    message: str = Field(default="", max_length=prompty.MAX_MESSAGE)
+    reason: str = Field(max_length=prompty.MAX_MESSAGE)
+
+
+class PromptDecisionRequest(BaseModel):
+    status: Literal["accepted", "rejected"]
+    note: str | None = Field(default=None, max_length=prompty.MAX_MESSAGE)
+    apply: bool = False        # přijmout a rovnou uložit navržený text pro všechny
+
+
+def _prompt_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except KeyError:
+        raise HTTPException(404, "Neznámý prompt nebo návrh")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        log.exception("prompty")
+        raise HTTPException(502, str(e))
+
+
+@app.get("/prompty")
+def prompty_page():
+    return FileResponse(STATIC / "prompty.html")
+
+
+@app.get("/api/prompty")
+def prompty_list():
+    return _prompt_call(prompty.describe)
+
+
+@app.put("/api/prompty/{key}", dependencies=ADMIN)
+def prompty_save(key: str, req: PromptSaveRequest, request: Request):
+    """Uloží prompt pro všechny (jen Admin). Platí hned pro chat; indexační prompty až po přeindexování."""
+    return _prompt_call(prompty.save, key, req.text, user=_user(request), note=req.note)
+
+
+@app.delete("/api/prompty/{key}", dependencies=ADMIN)
+def prompty_reset(key: str, request: Request):
+    return _prompt_call(prompty.reset, key, user=_user(request))
+
+
+@app.post("/api/prompty/navrhy")
+def prompty_propose(req: PromptProposalRequest, request: Request):
+    """Návrh změny promptu správcům (kdokoli přihlášený): text + zpráva + zdůvodnění."""
+    return _prompt_call(prompty.propose, req.key, req.text, req.message, req.reason,
+                        user=_user(request), user_key=_history_user(request))
+
+
+@app.get("/api/prompty/navrhy")
+def prompty_proposals(request: Request):
+    """Admin vidí všechny návrhy, běžný uživatel jen svoje (podle přihlášení / ID prohlížeče)."""
+    if auth.role(request) == auth.ADMIN:
+        return _prompt_call(prompty.proposals)
+    if not (user_key := _history_user(request)):
+        return []
+    return _prompt_call(prompty.proposals, user_key)
+
+
+@app.post("/api/prompty/navrhy/{pid}", dependencies=ADMIN)
+def prompty_decide(pid: str, req: PromptDecisionRequest, request: Request):
+    return _prompt_call(prompty.decide, pid, req.status, req.note, req.apply, user=_user(request))
 
 
 # --- Historie konverzací (app/history.py: Cosmos DB, jinak paměť) -------------------

@@ -208,6 +208,14 @@
   @media (hover: none) { ul.convs li button.del { opacity: 1; } }
   .convs-empty { font-size: 12.5px; color: var(--muted); padding: 2px 8px; }
   .side-menu { display: flex; flex-direction: column; gap: 2px; margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
+  .side-menu a.side-btn-link { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 8px; font-size: 14px; color: inherit; text-decoration: none; }
+  .side-menu a.side-btn-link:hover { background: var(--hover); }
+  .side-menu a.side-btn-link span { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%;
+    border: 1px solid var(--border); font-size: 12px; color: var(--muted); flex: none; }
+  #promptTest { display: flex; align-items: center; gap: 8px; max-width: 768px; margin: 0 auto 8px; padding: 6px 8px 6px 12px; flex-wrap: wrap;
+    border: 1px solid var(--warn); border-radius: 999px; background: color-mix(in srgb, var(--warn) 14%, transparent); font-size: 13px; width: fit-content; }
+  #promptTest[hidden] { display: none; }
+  #promptTest button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 14px; border-radius: 50%; width: 22px; height: 22px; }
   .side-menu button { display: flex; align-items: center; gap: 10px; border: 0; background: none; cursor: pointer; text-align: left;
     padding: 8px; border-radius: 8px; font-size: 14px; }
   .side-menu button:hover { background: var(--hover); }
@@ -339,10 +347,11 @@
         <button type="button" data-open="settingsDlg"><span aria-hidden="true">⚙</span> Nastavení</button>
         <button type="button" data-open="helpDlg"><span aria-hidden="true">?</span> Jak se ptát</button>
         <button type="button" data-open="ragDlg"><span aria-hidden="true">i</span> Co je RAG?</button>
+        <a href="/prompty" class="side-btn-link"><span aria-hidden="true">✎</span> Prompty</a>
       </nav>
     </div>
     <div class="side-foot">
-      <nav><a href="/dokumenty">Dokumenty</a><a href="/citelnost">Čitelnost předpisů</a><a href="/zmeny">Změny v předpisu</a><a href="/evaluace">Evaluace</a><a href="/statistiky">Statistiky</a><a href="/chunking">Porovnat chunking</a><a href="/nahled">Co je v AI Search</a><a href="/trenink">Trénink otázek</a><a href="/auth/logout" data-logout hidden>Odhlásit</a></nav>
+      <nav><a href="/dokumenty">Dokumenty</a><a href="/citelnost">Čitelnost předpisů</a><a href="/zmeny">Změny v předpisu</a><a href="/evaluace">Evaluace</a><a href="/statistiky">Statistiky</a><a href="/prompty">Prompty</a><a href="/chunking">Porovnat chunking</a><a href="/nahled">Co je v AI Search</a><a href="/trenink">Trénink otázek</a><a href="/auth/logout" data-logout hidden>Odhlásit</a></nav>
     </div>
   </aside>
   <div class="backdrop" id="backdrop"></div>
@@ -369,6 +378,9 @@
       </div>
     </div>
     <div class="composer-wrap">
+      <div id="promptTest" role="status" hidden>🧪 Testujete vlastní prompt jen u sebe: <span id="promptTestNames"></span>
+        <a href="/prompty">upravit / navrhnout správcům</a>
+        <button type="button" id="promptTestClear" title="Vrátit platné prompty" aria-label="Vypnout test promptů">✕</button></div>
       <div id="scope" role="status">🔎 Jen v dokumentu <b id="scopeName"></b>
         <button type="button" id="scopeClear" title="Hledat znovu ve všech dokumentech" aria-label="Hledat ve všech dokumentech">✕</button></div>
       <form id="form">
@@ -807,6 +819,22 @@ $("depthBar").addEventListener("change", e => {
   $("depth").value = e.target.value; saveSettings();
 });
 
+// --- Osobní test promptů (stránka /prompty ukládá {klíč: text} do localStorage, posílá se s každou otázkou) ---
+function promptTests() {
+  try { const t = JSON.parse(localStorage.getItem("rag-prompt-tests") || "{}"); return Object.keys(t || {}).length ? t : null; }
+  catch { return null; }
+}
+const PROMPT_NAMES = { system: "odpověď", rewrite: "přeformulování", multi: "varianty dotazu", followup_detect: "navazující otázka",
+  rerank: "LLM rerank", explore: "dohledání okolí", doc_scan: "celý dokument", check: "kontrola", fix: "oprava", followups: "návrhy otázek" };
+function showPromptTests() {
+  const t = promptTests();
+  $("promptTest").hidden = !t;
+  $("promptTestNames").textContent = t ? Object.keys(t).map(k => PROMPT_NAMES[k] || k).join(", ") : "";
+}
+$("promptTestClear").addEventListener("click", () => { try { localStorage.removeItem("rag-prompt-tests"); } catch {} showPromptTests(); });
+window.addEventListener("storage", e => { if (e.key === "rag-prompt-tests") showPromptTests(); });
+showPromptTests();
+
 // --- Chat ---
 function chatBody(question, extra) {
   return JSON.stringify({ question, history, mode: $("mode").value, top_k: +$("topk").value || null,
@@ -819,7 +847,7 @@ function chatBody(question, extra) {
                           answer_check: $("answerCheck").value || null, doc_scan: $("docScanMode").value || null,
                           explore: $("explore").value || null, depth: $("depth").value || null,
                           followups: $("followups").checked ? null : 0,
-                          conversation_id: convId, ...(extra || {}) });
+                          conversation_id: convId, prompts: promptTests(), ...(extra || {}) });
 }
 
 // Jak se otázka vyložila: navazuje na předchozí? hledáno jako… (režim auto / off / llm)

@@ -42,6 +42,7 @@ import re
 from datetime import date
 
 from . import config as cfg
+from . import prompty
 from .chunking import Chunk, Document
 
 log = logging.getLogger("rag")
@@ -400,7 +401,7 @@ def extract_llm(doc: Document, hints: dict | None = None, max_chars: int | None 
             + f"\nÚVODNÍ ČÁST DOKUMENTU:\n{head}"
             + "".join(f"\n\nODDÍL ZKRATEK (dále v dokumentu, tabulka z PDF může mít rozházené řádky a sloupce):\n{s}"
                       for s in extra))
-    raw = az.chat([{"role": "system", "content": META_PROMPT}, {"role": "user", "content": user}],
+    raw = az.chat([{"role": "system", "content": prompty.get("doc_meta")}, {"role": "user", "content": user}],
                   max_completion_tokens=8000 if spans else 2500)    # dlouhý seznam zkratek = delší odpověď
     m = re.search(r"\{.*\}", raw, re.DOTALL)
     data = json.loads(m.group(0)) if m else None

@@ -23,6 +23,7 @@ from typing import Iterator
 
 from . import azure_clients as az
 from . import config as cfg
+from . import prompty
 from . import doc_meta
 from . import validity
 from .chunkers import embedding_text, enrich, find_references, heading_matches
@@ -583,7 +584,7 @@ def interpret_question(question: str, history: list[dict] | None, mode: str) -> 
         return info
     if mode == "auto":
         try:
-            raw = az.chat([{"role": "system", "content": FOLLOWUP_PROMPT},
+            raw = az.chat([{"role": "system", "content": prompty.get("followup_detect")},
                            {"role": "user", "content": f"KONVERZACE:\n{_conversation(history)}\n\nPOSLEDNÍ OTÁZKA: {question}"}],
                           max_completion_tokens=800, deployment=az.REWRITE_DEPLOYMENT or az.JUDGE_DEPLOYMENT or None)
             m = re.search(r"\{.*\}", raw, re.DOTALL)
@@ -613,7 +614,7 @@ def rewrite_query(question: str, history: list[dict] | None = None) -> str:
        https://learn.microsoft.com/azure/search/semantic-how-to-query-rewrite"""
     if not history:
         return question
-    out = az.chat([{"role": "system", "content": REWRITE_PROMPT},
+    out = az.chat([{"role": "system", "content": prompty.get("rewrite")},
                    {"role": "user", "content": f"KONVERZACE:\n{_conversation(history)}\n\nPOSLEDNÍ OTÁZKA: {question}"}],
                   max_completion_tokens=500).strip().strip('"')
     return out or question
@@ -622,7 +623,7 @@ def rewrite_query(question: str, history: list[dict] | None = None) -> str:
 def multi_queries(question: str, history: list[dict] | None = None, n: int | None = None) -> list[str]:
     """Víc formulací téhož dotazu (multi-query). Původní otázka je vždy první."""
     n = n or cfg.MULTI_QUERY_COUNT
-    raw = az.chat([{"role": "system", "content": MULTI_PROMPT.format(n=n)},
+    raw = az.chat([{"role": "system", "content": prompty.get("multi").format(n=n)},
                    {"role": "user", "content": f"KONVERZACE:\n{_conversation(history) or '(žádná)'}\n\nOTÁZKA: {question}"}],
                   max_completion_tokens=800)
     m = re.search(r"\[.*\]", raw, re.DOTALL)
@@ -784,7 +785,7 @@ def llm_rerank(question: str, hits: list[dict], top_k: int, min_score: int | Non
     passages = "\n\n".join(f"[{i}] ({h['source']}, str. {h.get('page')})\n{(h.get('content') or '')[:max_chars]}"
                             for i, h in enumerate(hits, 1))
     try:
-        raw = az.chat([{"role": "system", "content": RERANK_PROMPT},
+        raw = az.chat([{"role": "system", "content": prompty.get("rerank")},
                        {"role": "user", "content": f"OTÁZKA: {question}\n\nÚRYVKY:\n{passages}"}],
                       max_completion_tokens=1500)
         m = re.search(r"\{.*\}", raw, re.DOTALL)
@@ -855,7 +856,7 @@ def _scan_batch(question: str, batch: list[tuple[int, str]], title: str) -> dict
     """Jedno extrakční volání nad dávkou úseků → {číslo úseku: (skóre, výtah)}. Chyba se propaguje."""
     passages = "\n\n".join(text for _, text in batch)
     span = f"úseky {batch[0][0]}–{batch[-1][0]}"
-    raw = az.chat([{"role": "system", "content": DOC_SCAN_PROMPT},
+    raw = az.chat([{"role": "system", "content": prompty.get("doc_scan")},
                    {"role": "user", "content": f"DOKUMENT: {title} ({span})\n\nOTÁZKA: {question}\n\nÚSEKY:\n{passages}"}],
                   max_completion_tokens=8000)
     m = re.search(r"\{.*\}", raw, re.DOTALL)
@@ -1034,7 +1035,7 @@ def _walk(hits: list[dict], anchors: dict[int, set[str]], steps: int, limit: int
 
 
 def _explore_judge(question: str, hits: list[dict]) -> dict:
-    raw = az.chat([{"role": "system", "content": EXPLORE_PROMPT},
+    raw = az.chat([{"role": "system", "content": prompty.get("explore")},
                    {"role": "user", "content": f"OTÁZKA: {question}\n\nÚRYVKY:\n{context_block(hits)}"}],
                   max_completion_tokens=2000)
     m = re.search(r"\{.*\}", raw, re.DOTALL)
@@ -1423,7 +1424,7 @@ def check_answer(question: str, answer_text: str, hits: list[dict], mode: str = 
         result["warnings"].append("odpověď neobsahuje žádnou citaci [n]")
     context = context_block(hits)
     try:
-        raw = az.chat([{"role": "system", "content": CHECK_PROMPT},
+        raw = az.chat([{"role": "system", "content": prompty.get("check")},
                        {"role": "user", "content": f"OTÁZKA: {question}\n\nÚRYVKY:\n{context}\n\nODPOVĚĎ:\n{answer_text}"}],
                       max_completion_tokens=2000)
         m = re.search(r"\{.*\}", raw, re.DOTALL)
@@ -1444,7 +1445,7 @@ def check_answer(question: str, answer_text: str, hits: list[dict], mode: str = 
         listing = "\n".join(f"- {p['claim']} → {p['reason']}" + (f" (správně: {p['correction']})" if p["correction"] else "")
                             for p in result["problems"])
         try:
-            fixed = az.chat([{"role": "system", "content": FIX_PROMPT},
+            fixed = az.chat([{"role": "system", "content": prompty.get("fix")},
                              {"role": "user", "content": f"ÚRYVKY:\n{context}\n\nODPOVĚĎ:\n{answer_text}\n\nPROBLÉMY:\n{listing}"}],
                             cfg.MAX_COMPLETION_TOKENS).strip()
         except Exception as e:
@@ -1493,7 +1494,7 @@ def suggest_followups(question: str, hits: list[dict], n: int | None = None) -> 
         code = f", {h['doc_code']}" if h.get("doc_code") else ""
         passages.append(f"({h.get('title') or h.get('source')}{code})\n{text}")
     try:
-        raw = az.chat([{"role": "system", "content": FOLLOWUPS_PROMPT.format(n=n)},
+        raw = az.chat([{"role": "system", "content": prompty.get("followups").format(n=n)},
                        {"role": "user", "content": f"OTÁZKA: {question}\n\nÚRYVKY:\n\n" + "\n\n".join(passages)}],
                       max_completion_tokens=1000, deployment=az.REWRITE_DEPLOYMENT or az.JUDGE_DEPLOYMENT or None)
         m = re.search(r"\{.*\}", raw, re.DOTALL)

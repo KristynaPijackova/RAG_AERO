@@ -42,6 +42,7 @@ from pathlib import Path
 
 from . import azure_clients as az
 from . import config as cfg
+from . import prompty
 
 log = logging.getLogger("rag")
 
@@ -224,7 +225,7 @@ def decompose(rubric: str) -> tuple[list[str], str]:
     if not rubric.strip():
         return [], "prázdná"
     try:
-        raw = az.chat([{"role": "system", "content": DECOMPOSE_PROMPT}, {"role": "user", "content": rubric}],
+        raw = az.chat([{"role": "system", "content": prompty.get("eval_decompose")}, {"role": "user", "content": rubric}],
                       max_completion_tokens=2000, deployment=az.JUDGE_DEPLOYMENT or None)
         m = re.search(r"\{.*\}", raw, re.DOTALL)
         items = [str(x).strip() for x in json.loads(m.group(0)).get("body", [])] if m else []
@@ -269,7 +270,7 @@ def judge(question: str, items: list[str], context: str, answer: str, verdict: s
     body = (f"OTÁZKA: {question}\n\nBODY OSNOVY:\n" + "\n".join(f"{i}. {t}" for i, t in enumerate(items, 1)) +
             (f"\n\nOČEKÁVANÝ VÝROK: {verdict}" if verdict else "") +
             f"\n\nÚRYVKY:\n{context[:cfg.EVAL_CONTEXT_CHARS]}\n\nODPOVĚĎ:\n{answer}")
-    raw = az.chat([{"role": "system", "content": JUDGE_PROMPT}, {"role": "user", "content": body}],
+    raw = az.chat([{"role": "system", "content": prompty.get("eval_judge")}, {"role": "user", "content": body}],
                   max_completion_tokens=3000, deployment=az.JUDGE_DEPLOYMENT or None)
     m = re.search(r"\{.*\}", raw, re.DOTALL)
     if not m:

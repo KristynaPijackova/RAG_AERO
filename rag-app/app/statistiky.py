@@ -28,6 +28,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
 from . import cenik
+from . import prompty
 from . import history
 
 log = logging.getLogger("rag")
@@ -407,7 +408,7 @@ def topics(days: int, k: int | None = None) -> dict:
         try:
             listing = "\n\n".join(f"Skupina {i}:\n" + "\n".join(f"- {q}" for q in c["examples"])
                                   for i, c in enumerate(clusters, 1))
-            raw = az.chat([{"role": "system", "content": TOPIC_PROMPT}, {"role": "user", "content": listing}],
+            raw = az.chat([{"role": "system", "content": prompty.get("topics")}, {"role": "user", "content": listing}],
                           max_completion_tokens=1500, deployment=az.REWRITE_DEPLOYMENT or az.JUDGE_DEPLOYMENT or None)
             m = re.search(r"\{.*\}", raw, re.DOTALL)
             names = {str(a): str(b).strip() for a, b in (json.loads(m.group(0)) if m else {}).items()}

@@ -781,7 +781,8 @@ MAX_CONTEXT = 8000
 def system_prompt(prompt: str | None = None, context: str | None = None) -> str:
     """Systémový prompt: pokyny (výchozí LLM_PROMPT, nebo upravené uživatelem) + doplňující kontext od
     uživatele + pevný formát odpovědi."""
-    parts = [(prompt or "").strip()[:MAX_PROMPT] or LLM_PROMPT]
+    from . import prompty                       # výchozí pokyny může admin změnit na stránce /prompty
+    parts = [(prompt or "").strip()[:MAX_PROMPT] or prompty.get("citelnost")]
     if (context or "").strip():
         parts.append("DOPLŇUJÍCÍ KONTEXT OD AUTORA / ORGANIZACE (zohledni ho při posudku):\n"
                      + context.strip()[:MAX_CONTEXT])

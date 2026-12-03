@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from . import config as cfg
+from . import prompty
 from . import tokens
 from .chunking import (Chunk, Document, _normalize, _split_fixed, chunk_by_headings, chunk_fixed)
 
@@ -734,7 +735,7 @@ def chunk_propositions(doc: Document, size: int | None = None, overlap: int | No
     for sec in sections:
         props: list[str] = []
         try:
-            raw = az.chat([{"role": "system", "content": PROPOSITION_PROMPT},
+            raw = az.chat([{"role": "system", "content": prompty.get("proposition")},
                            {"role": "user", "content": sec.text}], max_completion_tokens=3000)
             m = re.search(r"\[.*\]", raw, re.DOTALL)
             props = [str(p).strip() for p in json.loads(m.group(0))] if m else []
@@ -848,7 +849,7 @@ def enrich(doc: Document, chunks: list[Chunk], mode: str | None = None) -> list[
             if c.meta.get("card"):
                 continue
             try:
-                extra = az.chat([{"role": "system", "content": ENRICH_PROMPT},
+                extra = az.chat([{"role": "system", "content": prompty.get("enrich")},
                                  {"role": "user", "content": f"ZAČÁTEK DOKUMENTU „{doc.title}“:\n{head}\n\nÚSEK:\n{c.text}"}],
                                 max_completion_tokens=1000).strip()
                 c.meta["context"] = f"{c.meta['context']}. {extra}" if extra else c.meta["context"]

@@ -247,12 +247,12 @@ PROMPT_FILE = Path(os.getenv("RAG_PROMPT_FILE", str(Path(__file__).parent / "pro
 
 
 def system_prompt() -> str:
-    """Systémový prompt se čte při každém dotazu: prompt uložený adminem v aplikaci (Nastavení → Systémový prompt,
-    app/system_prompt.py), jinak soubor PROMPT_FILE. Změna platí hned."""
+    """Systémový prompt se čte při každém dotazu: prompt uložený adminem v aplikaci (stránka /prompty,
+    app/prompty.py; v chatu i osobní test uživatele), jinak soubor PROMPT_FILE. Změna platí hned."""
     # WORKSHOP: prompt se ladí v aplikaci (Nastavení) nebo v app/prompts/system.md (tón, jazyk, „nevím“ místo vymýšlení)
     # 📖 https://learn.microsoft.com/azure/architecture/ai-ml/guide/rag/rag-prompt-engineering
-    from . import system_prompt as sp      # až tady – system_prompt importuje config
-    return sp.current()
+    from . import prompty                  # až tady – prompty importuje config
+    return prompty.get("system")
 
 
 # Ceník pro odhad nákladů ve statistikách (stránka /statistiky): USD za 1 milion tokenů [vstup, výstup] podle názvu
