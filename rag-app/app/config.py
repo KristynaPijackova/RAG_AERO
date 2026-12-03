@@ -42,7 +42,10 @@ EXTRACTOR = os.getenv("RAG_EXTRACTOR", "auto")
 # 📖 https://learn.microsoft.com/azure/architecture/ai-ml/guide/rag/rag-chunking-phase
 CHUNK_STRATEGIES = ("fixed", "tokens", "sentences", "recursive", "headings", "semantic", "parent_child",
                     "structure", "structure_parent", "hierarchical", "propositions")
-CHUNK_STRATEGY = os.getenv("RAG_CHUNK_STRATEGY", "fixed")
+# Výchozí structure_parent: malé úseky po článcích pro hledání, model dostane celý článek. Benchmark
+# (eval/chunk_benchmark.py): stejná nebo vyšší úplnost odpovědí než fixed-2000 při ~1/3 tokenů kontextu.
+# Dokument bez číslovaných článků se dělí po odstavcích (rodič = okno ≤ PARENT_MAX_CHARS kolem úseku).
+CHUNK_STRATEGY = os.getenv("RAG_CHUNK_STRATEGY", "structure_parent")
 CHUNK_CHARS = _int("RAG_CHUNK_CHARS", 2000)        # ~500 tokenů
 CHUNK_OVERLAP = _int("RAG_CHUNK_OVERLAP", 300)
 MIN_CHUNK_CHARS = 30                                # kratší úseky (prázdné stránky) se zahodí
@@ -124,7 +127,7 @@ MULTI_QUERY_COUNT = _int("RAG_MULTI_QUERY_COUNT", 3)
 RRF_K = _int("RAG_RRF_K", 60)                       # konstanta RRF (jako v AI Search)
 # Sledování odkazů: když nalezený úsek odkazuje na jinou část téže směrnice („podle § 6“, „viz článek 8“),
 # dohledá se a přidá do kontextu. Funguje se strategiemi structure* (úseky začínají nadpisem).
-EXPAND_REFS = _bool("RAG_EXPAND_REFS", False)
+EXPAND_REFS = _bool("RAG_EXPAND_REFS", True)    # bez odkazů strukturní strategie ztrácí na výjimkách
 EXPAND_MAX_REFS = _int("RAG_EXPAND_MAX_REFS", 2)
 # Sousední úseky: ke každému z prvních NEIGHBORS_TOP nalezených úseků přidat N předchozích a N následujících
 # úseků téhož dokumentu (text uříznutý na hranici úseku). 0 = vypnuto.

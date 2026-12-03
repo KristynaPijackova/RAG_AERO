@@ -7,13 +7,14 @@ strategie = nová funkce + jeden řádek v registru.
 
 | Strategie     | Řeže podle                        | Jednotka | Azure při dělení | Kdy použít |
 |---------------|-----------------------------------|----------|------------------|------------|
-| fixed         | délka + konec věty/odstavce        | znaky    | ne  | výchozí, rychlá, univerzální |
+| fixed         | délka + konec věty/odstavce        | znaky    | ne  | rychlá, univerzální |
 | tokens        | přesný počet tokenů                | tokeny   | ne  | když hlídáte limity modelu a cenu |
 | sentences     | celé věty (česká pravidla)         | znaky    | ne  | souvislý text, nechceme useknuté věty |
 | recursive     | odstavec → řádek → věta → slovo    | znaky    | ne  | smíšené dokumenty, „LangChain styl“ |
 | headings      | nadpisy (DOCX styly, Markdown #)   | znaky    | ne  | směrnice, manuály, předpisy |
 | semantic      | změna tématu (podobnost embeddingů)| znaky    | ano | dlouhý text bez nadpisů, témata se střídají |
 | parent_child  | malé úseky hledá, velké posílá LLM | znaky    | ne  | přesné vyhledání + dost kontextu pro odpověď |
+| structure_parent | články / sekce, model dostane článek | znaky | ne  | **výchozí** – směrnice, předpisy, řády |
 
 Navíc „obohacení“ (enrich) – co se k úseku přidá před embeddingem:
   none  = jen text úseku
@@ -607,13 +608,53 @@ def chunk_structure_parent(doc: Document, size: int | None = None, overlap: int 
     size = size or min(cfg.CHUNK_CHARS, 600)
     overlap = cfg.STRUCTURE_OVERLAP // 2 if overlap is None else overlap   # malý překryv mezi úseky článku
     chunks: list[Chunk] = []
-    for si, sec in enumerate(parse_structure(doc)):
-        parent = _with_heading(sec.heading, sec.body)[:cfg.PARENT_MAX_CHARS]
+    pi = 0
+    for sec in parse_structure(doc):
+        windows = _parent_windows(sec, cfg.PARENT_MAX_CHARS)
+        body = sec.body if len(windows) > 1 else ""
+        base, after = pi, 0
+        pi += len(windows)
         for text, page in _section_pieces(sec, max(size - len(sec.heading) - 1, size // 2), overlap):
             if len(text) >= cfg.MIN_CHUNK_CHARS:
+                wi = _window_of(windows, body, text, after)
+                if wi is not None and body:
+                    after = max(after, body.find(text[:80], after))   # úseky jdou popořadě
+                meta = {"parent": windows[wi][1], "parent_index": base + wi} if wi is not None else {}
                 chunks.append(Chunk(doc.source, page, len(chunks), _with_heading(sec.heading, text), heading=sec.heading,
-                                    meta={"parent": parent, "parent_index": si}))
+                                    meta=meta))
     return chunks
+
+
+def _parent_windows(sec: _Section, limit: int) -> list[tuple[tuple[int, int], str]]:
+    """Rodič(e) sekce: celá sekce, když se vejde do `limit` znaků; jinak po sobě jdoucí okna po celých blocích.
+    Bez toho by úsek z konce dlouhé sekce (nebo dokumentu bez článků = jedna sekce) dostal jako rodiče
+    jen začátek sekce, ve kterém vůbec není. Vrací [((od, do) v sec.body, text rodiče s nadpisem)]."""
+    body = sec.body
+    room = max(limit - len(sec.heading) - 1, limit // 2)
+    if len(body) <= room:
+        return [((0, len(body)), _with_heading(sec.heading, body))]
+    windows: list[tuple[tuple[int, int], str]] = []
+    start = pos = 0
+    for b in sec.blocks:
+        end = pos + len(b.text)
+        if end - start > room and pos > start:     # blok se už nevejde → uzavřít okno před ním
+            windows.append(((start, pos), body[start:pos].rstrip()))
+            start = pos
+        pos = end + 2                                # "\n\n" mezi bloky
+    windows.append(((start, len(body)), body[start:]))
+    # Blok delší než okno (velká tabulka) → ořez; nadpis sekce u každého okna
+    return [(span, _with_heading(sec.heading, text[:room])) for span, text in windows]
+
+
+def _window_of(windows: list[tuple[tuple[int, int], str]], body: str, piece: str, after: int = 0) -> int | None:
+    """Index okna, ve kterém úsek začíná (hledá se začátek úseku v těle sekce od pozice `after`).
+    Nenalezeno → None (model pak dostane samotný úsek)."""
+    if len(windows) == 1:
+        return 0
+    at = body.find(piece[:80], after)
+    if at < 0:
+        return None
+    return next((i for i, ((a, b), _) in enumerate(windows) if a <= at < b), len(windows) - 1)
 
 
 def chunk_hierarchical(doc: Document, size: int | None = None, overlap: int | None = None) -> list[Chunk]:
@@ -717,6 +758,8 @@ class Strategy:
     unit: str = "chars"                              # "chars" | "tokens"
     needs_azure: bool = False
     description: str = ""
+    default_size: Callable[[], int] | None = None      # výchozí délka/překryv, když se liší od RAG_CHUNK_CHARS/OVERLAP
+    default_overlap: Callable[[], int] | None = None
 
 
 STRATEGIES: dict[str, Strategy] = {s.name: s for s in [
@@ -730,13 +773,18 @@ STRATEGIES: dict[str, Strategy] = {s.name: s for s in [
     Strategy("semantic", "sémanticky (změna tématu)", chunk_semantic, needs_azure=True,
              description="Řez při změně tématu podle embeddingů vět (dražší)."),
     Strategy("parent_child", "small-to-big (rodič/dítě)", chunk_parent_child,
-             description="Hledá malé úseky, model dostane celou sekci."),
+             description="Hledá malé úseky, model dostane celou sekci.",
+             default_size=lambda: min(cfg.CHUNK_CHARS, 800),
+             default_overlap=lambda: min(cfg.CHUNK_OVERLAP, min(cfg.CHUNK_CHARS, 800) // 4)),
     Strategy("structure", "podle článků a číslování", chunk_structure,
-             description="Článek/sekce podle číslování (Čl., §, 1.1), kroky a tabulky se nedělí. I pro PDF."),
+             description="Článek/sekce podle číslování (Čl., §, 1.1), kroky a tabulky se nedělí. I pro PDF.",
+             default_overlap=lambda: cfg.STRUCTURE_OVERLAP),
     Strategy("structure_parent", "články: malé úseky + celý článek", chunk_structure_parent,
-             description="Hledá malé úseky článku, model dostane celý článek s výjimkami."),
+             description="Hledá malé úseky článku, model dostane celý článek s výjimkami.",
+             default_size=lambda: min(cfg.CHUNK_CHARS, 600), default_overlap=lambda: cfg.STRUCTURE_OVERLAP // 2),
     Strategy("hierarchical", "hierarchicky (článek + detail)", chunk_hierarchical,
-             description="Indexuje celé články i malé úseky – přehled i detail."),
+             description="Indexuje celé články i malé úseky – přehled i detail.",
+             default_size=lambda: min(cfg.CHUNK_CHARS, 600), default_overlap=lambda: cfg.STRUCTURE_OVERLAP // 2),
     Strategy("propositions", "tvrzení od LLM", chunk_propositions, needs_azure=True,
              description="Model rozepíše článek na samostatná pravidla (nejdražší indexace)."),
 ]}
@@ -747,7 +795,9 @@ assert tuple(STRATEGIES) == cfg.CHUNK_STRATEGIES, "config.CHUNK_STRATEGIES musí
 def describe() -> list[dict]:
     """Popis strategií pro frontend a nápovědu skriptů."""
     return [{"name": s.name, "label": s.label, "unit": s.unit, "needs_azure": s.needs_azure,
-             "description": s.description} for s in STRATEGIES.values()]
+             "description": s.description,
+             "default_size": s.default_size() if s.default_size else None,
+             "default_overlap": s.default_overlap() if s.default_overlap else None} for s in STRATEGIES.values()]
 
 
 # =============================================================================

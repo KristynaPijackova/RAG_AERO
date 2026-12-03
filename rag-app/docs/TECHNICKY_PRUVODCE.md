@@ -42,7 +42,7 @@ přes `--strategy`.
 
 | Strategie | Jak dělí | Jednotka | Kdy použít |
 |---|---|---|---|
-| `fixed` | pevná délka, řez na konci věty/odstavce | znaky | výchozí, univerzální |
+| `fixed` | pevná délka, řez na konci věty/odstavce | znaky | univerzální, záloha pro text bez struktury |
 | `tokens` | přesný počet tokenů (tiktoken), konec na celém slově | **tokeny** | hlídání limitů modelu a ceny; MS doporučuje začít s 512 / 128 |
 | `sentences` | skládá celé věty (české zkratky, data, tituly) | znaky | souvislý text, nechceme useknuté věty |
 | `recursive` | odstavec → řádek → věta → čárka → slovo | znaky | smíšené dokumenty (odstavce + odrážky) |
@@ -50,7 +50,7 @@ přes `--strategy`.
 | `semantic` | řez při změně tématu (embedding vět, percentil skoků) | znaky | dlouhý text bez nadpisů; **volá embeddingy** |
 | `parent_child` | hledá malé úseky, modelu pošle celou sekci | znaky | přesné vyhledání + kontext (výjimky, podmínky) |
 | **`structure`** | článek / § / 1.1.1 / příloha podle číslování v textu; kroky, odrážky a tabulky se nedělí | znaky | **směrnice, předpisy, návody – i PDF bez stylů** |
-| **`structure_parent`** | malé úseky článku, modelu pošle celý článek | znaky | **pravidlo + výjimky, postupy** (doporučeno pro LP) |
+| **`structure_parent`** | malé úseky článku (600 zn.), modelu pošle celý článek | znaky | **výchozí** – pravidlo + výjimky, postupy; dokument bez článků se dělí po odstavcích, rodič = okno ≤ 6000 zn. kolem úseku |
 | `hierarchical` | indexuje celé články i malé úseky | znaky | mix přehledových a detailních otázek |
 | `propositions` | LLM rozepíše článek na samostatná pravidla | znaky | hutné předpisy; nejdražší indexace (**chat model**) |
 
@@ -70,7 +70,7 @@ při třetinovém kontextu oproti `fixed-2000`. Podrobně: `../Benchmark_chunkin
 Na co se dívat: úseky by měly dávat smysl samy o sobě, nekončit uprostřed věty ani tabulky
 a nebýt tak dlouhé, aby v nich byla tři různá témata. Typický rozsah je 300–1 000 tokenů.
 
-Parametry: `RAG_CHUNK_STRATEGY`, `RAG_CHUNK_CHARS` (2000), `RAG_CHUNK_OVERLAP` (300),
+Parametry: `RAG_CHUNK_STRATEGY` (`structure_parent`; se sledováním odkazů `RAG_EXPAND_REFS=true`), `RAG_CHUNK_CHARS` (2000; u `structure_parent` max. 600), `RAG_CHUNK_OVERLAP` (300),
 `RAG_CHUNK_TOKENS` (512), `RAG_CHUNK_TOKEN_OVERLAP` (128), `RAG_SEMANTIC_PERCENTILE` (90),
 `RAG_SEMANTIC_MAX_SENTENCES` (1500), `RAG_PARENT_MAX_CHARS` (6000), `RAG_STRUCTURE_OVERLAP` (200),
 `RAG_STRIP_REPEATED` (true).

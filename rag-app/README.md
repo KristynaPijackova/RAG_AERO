@@ -53,7 +53,7 @@ Místa jsou v kódu označená `# WORKSHOP:`.
 | Režim vyhledávání, počet úryvků, filtr typu dokumentu | panel *Vyhledávání* ve frontendu, nebo `--mode`, `--top-k`, `--doc-type` ve skriptech |
 | Chunking (strategie, délka, překryv) | panel *Chunking* → *Přeindexovat všechny dokumenty*, nebo `ingest --from-blob --reset --strategy headings --size 1200` |
 | Prompt (tón, jazyk, „nevím“) | `app/prompts/system.md`, pak nasadit |
-| Výchozí hodnoty | env proměnné `RAG_CHUNK_STRATEGY`, `RAG_CHUNK_CHARS`, `RAG_CHUNK_OVERLAP`, `RAG_SEARCH_MODE`, `RAG_TOP_K`, `RAG_VECTOR_K`, `RAG_HISTORY_MESSAGES` |
+| Výchozí hodnoty | env proměnné `RAG_CHUNK_STRATEGY` (výchozí `structure_parent`), `RAG_EXPAND_REFS`, `RAG_CHUNK_CHARS`, `RAG_CHUNK_OVERLAP`, `RAG_SEARCH_MODE`, `RAG_TOP_K`, `RAG_VECTOR_K`, `RAG_HISTORY_MESSAGES` |
 | Typ dokumentu | při nahrání (pole ve frontendu, `--doc-type`), nebo název souboru `TYP__nazev.pdf` |
 
 Zapnutý *Debug* ve frontendu ukáže vrácené úryvky a celý prompt poslaný modelu.

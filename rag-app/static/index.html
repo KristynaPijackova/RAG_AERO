@@ -704,8 +704,8 @@ function updateStrategyUi(resetValues) {
   $("overlapLabel").textContent = `Překryv (${unit})`;
   $("strategyHint").textContent = s.description + (s.needs_azure ? " Volá embeddingy při dělení." : "");
   if (resetValues) {
-    $("size").value = s.unit === "tokens" ? CFG.chunk_tokens : CFG.chunk_chars;
-    $("overlap").value = s.unit === "tokens" ? CFG.chunk_token_overlap : CFG.chunk_overlap;
+    $("size").value = s.default_size ?? (s.unit === "tokens" ? CFG.chunk_tokens : CFG.chunk_chars);
+    $("overlap").value = s.default_overlap ?? (s.unit === "tokens" ? CFG.chunk_token_overlap : CFG.chunk_overlap);
     saveSettings();
   }
 }
@@ -746,8 +746,10 @@ async function loadConfig() {
     syncDepth();
     if (!saved.answerCheck) $("answerCheck").value = c.answer_check || "off";
     updateStrategyUi(false);
-    if (!saved.size) $("size").value = $("sizeLabel").textContent.includes("tokeny") ? c.chunk_tokens : c.chunk_chars;
-    if (!saved.overlap) $("overlap").value = $("overlapLabel").textContent.includes("tokeny") ? c.chunk_token_overlap : c.chunk_overlap;
+    const st = STRATEGIES.find(x => x.name === $("strategy").value) || {};
+    const tok = $("sizeLabel").textContent.includes("tokeny");
+    if (!saved.size) $("size").value = st.default_size ?? (tok ? c.chunk_tokens : c.chunk_chars);
+    if (!saved.overlap) $("overlap").value = st.default_overlap ?? (tok ? c.chunk_token_overlap : c.chunk_overlap);
     const current = $("docType").value;
     $("docType").innerHTML = '<option value="">všechny</option>' +
       c.doc_types.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
