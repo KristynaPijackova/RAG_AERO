@@ -115,6 +115,8 @@ class ChatRequest(BaseModel):
     neighbors: int | None = Field(default=None, ge=0, le=3)    # sousední úseky ± N k nalezeným
     llm_rerank: bool | None = None         # přeřadit kandidáty chat modelem (0–3) a vyřadit nesouvisející
     answer_check: Literal["off", "flag", "fix"] | None = None   # kontrola odpovědi proti úryvkům
+    # Opakování po 👎 „správný dokument, špatná informace“: předchozí (chybná) odpověď → model hledá jinou informaci
+    retry_of: str | None = Field(default=None, max_length=8000)
     depth: Literal["fast", "thorough"] | None = None   # ⚡ rychlé (bez smyček) / 🔬 důkladné (dohledávání, celý dokument)
     explore: Literal["off", "cut", "llm"] | None = None   # dohledat okolí useknutých / neúplných úryvků
     doc_scan: Literal["auto", "off"] | None = None   # se `source`: projít celý dokument, když se vejde do kontextu
@@ -125,7 +127,11 @@ class FeedbackRequest(BaseModel):
     question: str
     answer: str
     rating: Literal["up", "down"]
-    comment: str | None = None
+    comment: str | None = Field(default=None, max_length=2000)
+    # Důvod 👎: wrong_info = správný dokument, špatná/neúplná informace; wrong_doc = špatný dokument;
+    # missing = odpověď chybí, i když v dokumentech je; other = jiné (komentář)
+    reason: Literal["wrong_info", "wrong_doc", "missing", "other"] | None = None
+    document: str | None = Field(default=None, max_length=300)   # u wrong_info: který dokument je správný
     mode: str | None = None
     conversation_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{8,64}$")
     turn: int | None = Field(default=None, ge=1)
@@ -143,6 +149,7 @@ class DocMetaRequest(BaseModel):
     version: str | None = Field(default=None, max_length=60)
     replaces: list[str] | str | None = None
     keywords: list[str] | str | None = None
+    abbreviations: dict[str, str] | str | None = None    # {"SeMS": "…"} nebo text „ZKR = význam“ po řádcích
 
 
 class ReindexRequest(BaseModel):
@@ -171,7 +178,7 @@ def _history_user(request: Request) -> str | None:
 
 def _settings(req) -> dict:
     return {k: getattr(req, k) for k in ("mode", "top_k", "rewrite", "expand_refs", "neighbors", "llm_rerank",
-                                         "answer_check", "source", "doc_scan", "explore", "depth") if getattr(req, k, None) not in (None, "")}
+                                         "answer_check", "source", "doc_scan", "explore", "depth", "retry_of") if getattr(req, k, None) not in (None, "")}
 
 
 def _save(request: Request, req, result: dict) -> dict | None:
@@ -248,6 +255,18 @@ def documents_search(q: str = Query("", max_length=500), doc_type: str | None = 
         raise HTTPException(502, str(e))
 
 
+@app.get("/api/abbreviations")
+def abbreviations(q: str = Query("", max_length=100)):
+    """Slovník zkratek ze všech dokumentů: [{abbr, meanings: [{meaning, sources}]}], `q` = filtr."""
+    try:
+        ql = q.strip().lower()
+        return [{"abbr": a, "meanings": items} for a, items in sorted(rag.glossary().items(), key=lambda x: x[0].lower())
+                if not ql or ql in a.lower() or any(ql in x["meaning"].lower() for x in items)]
+    except Exception as e:
+        log.exception("abbreviations")
+        raise HTTPException(502, str(e))
+
+
 @app.post("/api/documents/meta/refresh", dependencies=ADMIN)
 def documents_meta_refresh(name: str | None = Query(None), force: bool = Query(False)):
     """Doplní karty dokumentů z úvodní strany do indexu bez přeindexování (všem, nebo jen `name`).
@@ -267,6 +286,7 @@ def document_meta_save(name: str, req: DocMetaRequest):
     try:
         meta = doc_meta.save_manual(name, req.model_dump())
         res = rag.update_meta(name, meta)
+        rag.invalidate_glossary()
         return {**res, "meta": meta}
     except ValueError as e:
         raise HTTPException(404, str(e))
@@ -381,6 +401,7 @@ def _chat_params(req: ChatRequest) -> dict:
     return {"mode": req.mode, "top_k": req.top_k,
             "filter": rag.build_filter(doc_type=req.doc_type, source=source),
             "source": source, "doc_scan": req.doc_scan, "explore": req.explore, "depth": req.depth,
+            "retry_of": req.retry_of,
             "debug": req.debug, "rewrite": req.rewrite, "vector_weight": req.vector_weight,
             "min_reranker_score": req.min_reranker_score, "expand_refs": req.expand_refs,
             "neighbors": req.neighbors, "llm_rerank_on": req.llm_rerank,
@@ -762,6 +783,59 @@ async def chunking_compare(configs: str = Form(...), blob: str | None = Form(Non
         raise HTTPException(502, str(e))
 
 
+# --- Strojová čitelnost předpisů (/citelnost, app/citelnost.py) – nic nezapisuje ------------
+# Zpětná vazba autorům předpisů: posudek jazykového modelu (struktura, tabulky, odkazy, pojmy) + rychlá
+# kontrola pravidly. Smí oba role – dokument nahraný jen pro kontrolu se neukládá.
+
+@app.get("/citelnost")
+def citelnost_page():
+    return FileResponse(STATIC / "citelnost.html")
+
+
+@app.get("/api/citelnost/prompt")
+def citelnost_prompt():
+    """Výchozí pokyny pro model (editovatelné na stránce) a pevný formát odpovědi."""
+    from . import citelnost
+    return {"prompt": citelnost.LLM_PROMPT, "output_format": citelnost.OUTPUT_FORMAT,
+            "max_prompt": citelnost.MAX_PROMPT, "max_context": citelnost.MAX_CONTEXT}
+
+
+@app.post("/api/citelnost")
+async def citelnost_analyze(blob: str | None = Form(None), file: UploadFile | None = File(None),
+                            llm: bool = Form(True), prompt: str | None = Form(None),
+                            context: str | None = Form(None)):
+    """`prompt` = upravené pokyny pro model (prázdné = výchozí), `context` = doplňující kontext k dokumentu.
+    Platí jen pro tento běh, nikam se neukládají."""
+    from . import citelnost
+    if len(prompt or "") > citelnost.MAX_PROMPT or len(context or "") > citelnost.MAX_CONTEXT:
+        raise HTTPException(422, f"Pokyny max. {citelnost.MAX_PROMPT} a kontext max. {citelnost.MAX_CONTEXT} znaků")
+    try:
+        if file is not None and file.filename:
+            data = await file.read()
+            if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
+                raise HTTPException(413, f"Soubor je větší než {MAX_UPLOAD_MB} MB")
+            name, doc_type = file.filename, None
+        elif blob:
+            data, _, meta = _blob_or_404(blob)
+            name, doc_type = blob, (meta or {}).get("doctype")
+        else:
+            raise HTTPException(422, "Vyberte dokument z úložiště nebo nahrajte soubor")
+        from starlette.concurrency import run_in_threadpool    # volání modelu trvá desítky sekund
+        result = await run_in_threadpool(citelnost.analyze, name, data, doc_type, llm, prompt, context)
+        log.info("CITELNOST %s", json.dumps({"file": name, "score": result["score"], "llm": llm,
+                                            "custom_prompt": bool((prompt or "").strip()),
+                                            "context": bool((context or "").strip()),
+                                            "llm_error": result.get("llm_error")}, ensure_ascii=False))
+        return result
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    except Exception as e:
+        log.exception("citelnost")
+        raise HTTPException(502, str(e))
+
+
 # --- Náhled do AI Search (/nahled) – jen čtení --------------------------------------
 
 @app.get("/nahled")
@@ -806,7 +880,8 @@ def feedback(req: FeedbackRequest, request: Request):
     saved = False
     if (user := _history_user(request)) and req.conversation_id and req.turn:
         try:
-            saved = history.set_rating(user, req.conversation_id, req.turn, req.rating, req.comment)
+            saved = history.set_rating(user, req.conversation_id, req.turn, req.rating, req.comment,
+                                       reason=req.reason, document=req.document)
         except Exception:
             log.exception("hodnocení do historie")
     return {"ok": True, "saved": saved}

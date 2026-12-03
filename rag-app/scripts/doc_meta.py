@@ -9,6 +9,8 @@ Karta dokumentu z úvodní strany (číslo, název, o čem dokument je, rozsah, 
     python -m scripts.doc_meta --refresh [--source smernice.pdf] [--force]
     # vyhledat dokumenty podle karty
     python -m scripts.doc_meta --search "kdo smí do hangáru"
+    # slovník zkratek ze všech dokumentů (a jak se rozšíří dotaz)
+    python -m scripts.doc_meta --abbr SeMS
 
 Popis: app/doc_meta.py
 """
@@ -29,6 +31,8 @@ def main() -> None:
     p.add_argument("--source", default=None, help="s --refresh jen tento dokument")
     p.add_argument("--force", action="store_true", help="s --refresh znovu zavolat model i u uložených karet")
     p.add_argument("--search", default=None, help="vyhledat dokumenty podle karty")
+    p.add_argument("--abbr", nargs="?", const="", default=None,
+                   help="vypsat slovník zkratek z karet v indexu (volitelně filtr), a jak se rozšíří dotaz")
     a = p.parse_args()
 
     from app import chunking, doc_meta
@@ -57,6 +61,16 @@ def main() -> None:
             print(f"{score:>6}  {d['code'] or '-':<18} {d['title']}  ({d['name']})")
             if d["summary"]:
                 print(f"        {d['summary'][:200]}")
+
+    if a.abbr is not None:
+        from app import rag
+        q = a.abbr.lower()
+        for abbr, items in sorted(rag.glossary().items(), key=lambda x: x[0].lower()):
+            if not q or q in abbr.lower() or any(q in x["meaning"].lower() for x in items):
+                for x in items:
+                    print(f"{abbr:<10} {x['meaning']}  ({', '.join(x['sources'][:3])})")
+        if a.abbr:
+            print("\nDotaz po rozšíření:", rag.expand_query(a.abbr)[0])
 
 
 if __name__ == "__main__":

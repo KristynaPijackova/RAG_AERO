@@ -81,6 +81,19 @@ DOC_META = os.getenv("RAG_DOC_META", "llm")
 DOC_META_CHARS = _int("RAG_DOC_META_CHARS", 6000)   # kolik znaků od začátku dokumentu se čte (titulní strana + úvod)
 # Karta dokumentu jako samostatný úsek v indexu (najde se na „která směrnice řeší…“, hledání na /dokumenty)
 DOC_CARD = _bool("RAG_DOC_CARD", True)
+# Zkratky (součást karty): oddíl „Zkratky / Pojmy a zkratky“ se hledá v prvních ABBR_CHARS znacích dokumentu,
+# definice „plný název (ZKR)“ v celém textu. Slovník všech dokumentů pak:
+#   ABBR_EXPAND  – k dotazu připíše význam zkratek, které v něm jsou („SeMS“ → „SeMS (Security Management System)“),
+#                  takže fulltext najde i úseky s plným zněním a naopak (bez volání modelu)
+#   ABBR_CONTEXT – k úsekům se zkratkou přidá při indexaci její význam do kontextu (embedding + fulltext)
+#   ABBR_PROMPT  – model dostane k úryvkům seznam v nich použitých zkratek s významem
+ABBR_CHARS = _int("RAG_ABBR_CHARS", 20000)
+# Režim llm: oddíl zkratek (od nadpisu po další nadpis) dostane model celý navíc k úvodní části – nejvýš tolik znaků
+ABBR_LLM_CHARS = _int("RAG_ABBR_LLM_CHARS", 12000)
+ABBR_EXPAND = _bool("RAG_ABBR_EXPAND", True)
+ABBR_CONTEXT = _bool("RAG_ABBR_CONTEXT", True)
+ABBR_PROMPT = _bool("RAG_ABBR_PROMPT", True)
+ABBR_TTL = _int("RAG_ABBR_TTL", 300)                # jak dlouho (s) se drží slovník zkratek z karet v paměti
 
 # --- Vyhledávání -----------------------------------------------------------------
 # WORKSHOP: způsob vyhledávání a počet úryvků, které dostane model.

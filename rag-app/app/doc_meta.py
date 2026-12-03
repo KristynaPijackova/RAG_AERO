@@ -48,25 +48,50 @@ log = logging.getLogger("rag")
 
 META_PREFIX = "_rag-meta/"          # ne .pdf/.docx → indexace, synchronizace ani seznamy to neberou jako dokument
 FIELDS = ("code", "title", "summary", "scope", "owner", "approved_by", "valid_from", "version", "replaces",
-          "keywords")
+          "keywords", "abbreviations")
 LIST_FIELDS = ("replaces", "keywords")
+DICT_FIELDS = ("abbreviations",)     # {"SeMS": "Security Management System", …}
 LABELS = {"code": "Číslo", "title": "Název", "summary": "O čem dokument je", "scope": "Rozsah platnosti",
           "owner": "Garant", "approved_by": "Schválil", "valid_from": "Účinnost od", "version": "Verze / vydání",
-          "replaces": "Nahrazuje / ruší", "keywords": "Klíčová slova"}
+          "replaces": "Nahrazuje / ruší", "keywords": "Klíčová slova", "abbreviations": "Zkratky"}
 CARD_HEADING = "Karta dokumentu"
 CARD_CHUNK = -1                      # pořadí úseku karty; sousední úseky (expand_neighbors) berou jen ≥ 0
+MAX_ABBREVIATIONS = 300
 
 
 def empty() -> dict:
-    return {f: ([] if f in LIST_FIELDS else "") for f in FIELDS}
+    return {f: ([] if f in LIST_FIELDS else {} if f in DICT_FIELDS else "") for f in FIELDS}
+
+
+def parse_abbreviations(v) -> dict[str, str]:
+    """Zkratky jako dict. Bere dict, seznam dvojic, nebo text „ZKR = význam“ / „ZKR – význam“ po řádcích."""
+    if isinstance(v, dict):
+        items = v.items()
+    elif isinstance(v, list):
+        items = [(x.get("zkratka") or x.get("abbr"), x.get("vyznam") or x.get("meaning")) if isinstance(x, dict)
+                 else tuple(x)[:2] for x in v if x]
+    else:
+        items = []
+        for line in str(v or "").splitlines():
+            m = re.match(r"^\s*(.+?)\s*(?:=|–|—|:|\s-\s|\t)\s*(.+?)\s*$", line)
+            if m:
+                items.append((m.group(1), m.group(2)))
+    out: dict[str, str] = {}
+    for a, m in items:
+        a, m = re.sub(r"\s+", " ", str(a or "")).strip(" .:"), re.sub(r"\s+", " ", str(m or "")).strip(" ;,")
+        if a and m and len(a) <= 20 and a.lower() != m.lower():
+            out.setdefault(a, m[:300])
+    return dict(list(out.items())[:MAX_ABBREVIATIONS])
 
 
 def normalize(meta: dict | None) -> dict:
-    """Jednotný tvar: všechna pole, seznamy jako list[str], datum YYYY-MM-DD, bez okrajových mezer."""
+    """Jednotný tvar: všechna pole, seznamy jako list[str], zkratky jako dict, datum YYYY-MM-DD, bez okrajových mezer."""
     out = empty()
     for f in FIELDS:
         v = (meta or {}).get(f)
-        if f in LIST_FIELDS:
+        if f in DICT_FIELDS:
+            out[f] = parse_abbreviations(v)
+        elif f in LIST_FIELDS:
             if isinstance(v, str):
                 v = re.split(r"\s*[;,\n]\s*", v)
             out[f] = [str(x).strip() for x in (v or []) if str(x).strip()][:20]
@@ -165,10 +190,145 @@ def _decap(title: str) -> str:
     return title[0] + title[1:].lower() if title and title.isupper() else title
 
 
+# --- Zkratky -------------------------------------------------------------------------
+# Směrnice mají na začátku oddíl „Zkratky“ / „Pojmy a zkratky“ / „Seznam použitých zkratek“ (tabulka nebo řádky
+# „SeMS – Security Management System“). Z PDF přijde tabulka jako „SeMS Security Management System“, z DOCX jako
+# „SeMS | Security Management System“. Navíc se v celém textu hledají definice v závorce:
+# „bezpečnost a ochrana zdraví při práci (BOZP)“.
+
+_UP = "A-ZÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ"
+_ABBR_TOKEN = rf"[{_UP}0-9][{_UP}a-záčďéěíňóřšťúůýž0-9&/.\-]{{0,11}}"
+_ABBR_SECTION = re.compile(
+    r"(?im)^\W*(?:#+\s*)?(?:(?:článek|čl\.|kapitola)\s*[\dIVX]+\.?\s*|\d+(?:\.\d+)*\.?\s+)?"
+    r"(?:seznam\s+)?(?:použit\w*\s+)?(?:zkratk\w*|pojmy\s+a\s+zkratky|zkratky\s+a\s+(?:pojmy|definice)|"
+    r"definice\s+(?:pojmů\s+)?a\s+zkratk\w*|terminologie\s+a\s+zkratky|vysvětlení\s+zkratek|"
+    r"pojmy,?\s+definice\s+a\s+zkratky)\b[^\n]{0,40}$")
+_SECTION_END = re.compile(rf"(?i)^\s*(?:#+\s|(?:článek|čl\.|kapitola|část|příloha)\s*[\dIVX]+\b|"
+                          rf"\d+(?:\.\d+)*\.?\s+[{_UP}][a-záčďéěíňóřšťúůýž]+(?:\s+\S+){{0,6}}\s*$)")
+_HEADER_WORDS = {"význam", "vysvětlení", "popis", "zkratka", "pojem", "definice", "název", "plný název"}
+_STOP = {"a", "i", "v", "ve", "o", "na", "pro", "při", "z", "ze", "k", "ke", "s", "se", "do", "od", "po", "u",
+         "the", "of", "and", "for", "in", "on", "to"}
+
+
+def _is_abbr(tok: str) -> bool:
+    """„SeMS“, „BOZP“, „PŘ“, „ICAO“, „H1“ ano; „Garant“, „Článek“, „2025“ ne."""
+    letters = [c for c in tok if c.isalpha()]
+    ups = sum(c.isupper() for c in letters)
+    if not 2 <= len(tok) <= 12 or tok.isdigit() or ups < len(letters) / 2:
+        return False
+    return ups >= 2 or (ups == 1 and len(tok) <= 4 and any(c.isdigit() for c in tok))    # „H1“, „P2“
+
+
+def _abbr_line(line: str) -> tuple[str, str] | None:
+    """Řádek tabulky / seznamu zkratek → (zkratka, význam)."""
+    s = line.strip().strip("|").strip()
+    m = re.match(rf"^({_ABBR_TOKEN}(?:\s{_ABBR_TOKEN})?)\s*(?:\||[–—=:]|\s-\s|\t|\s{{2,}}|\s)\s*(.{{3,300}})$", s)
+    if not m:
+        return None
+    abbr, meaning = m.group(1).strip(), m.group(2).strip(" |;")
+    parts = abbr.split()
+    if len(parts) == 2 and not _is_abbr(parts[1]):     # „OJ Organizační“ → zkratka je jen „OJ“
+        abbr, meaning = parts[0], f"{parts[1]} {meaning}"
+    if not all(_is_abbr(p) for p in abbr.split()) or meaning.lower().strip(" :") in _HEADER_WORDS:
+        return None
+    if not re.search(r"[a-záčďéěíňóřšťúůýž]", meaning):  # význam samými verzálkami = spíš další zkratky / nadpis
+        return None
+    return abbr, re.sub(r"\s*\|\s*", " – ", meaning)
+
+
+def abbreviation_sections(text: str, max_chars: int | None = None) -> list[tuple[int, int]]:
+    """Kde v textu jsou oddíly zkratek: [(začátek, konec)] – od nadpisu „Zkratky…“ po další nadpis
+    (nejvýš RAG_ABBR_LLM_CHARS znaků). Pro model, který oddíl přečte celý, i když ho PDF rozhází."""
+    spans: list[tuple[int, int]] = []
+    limit = cfg.ABBR_LLM_CHARS
+    for sec in _ABBR_SECTION.finditer(text[:max_chars or cfg.ABBR_CHARS]):
+        pos, seen, end = sec.end(), 0, None
+        for ln in text[sec.end():sec.end() + limit].split("\n"):
+            s = ln.strip()
+            if s:
+                seen += 1
+                if seen > 3 and _SECTION_END.match(s) and not _abbr_line(s):
+                    end = pos
+                    break
+            pos += len(ln) + 1
+        spans.append((sec.start(), min(end or sec.end() + limit, len(text))))
+    return spans
+
+
+def _section_abbreviations(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for sec in _ABBR_SECTION.finditer(text):
+        lines = text[sec.end():].split("\n")
+        misses, pending = 0, ""
+        for ln in lines[:400]:
+            s = ln.strip()
+            if not s:
+                continue
+            if out and _SECTION_END.match(s) and not _abbr_line(s):
+                break
+            if pending:                                    # PDF: zkratka a význam na dvou řádcích
+                if not _abbr_line(s) and not _is_abbr(s):
+                    out.setdefault(pending, s.strip(" |;"))
+                    pending = ""
+                    continue
+                pending = ""
+            pair = _abbr_line(s)
+            if pair:
+                out.setdefault(*pair)
+                misses = 0
+            elif all(_is_abbr(p) for p in s.split()) and len(s.split()) <= 2:
+                pending = s
+            else:
+                misses += 1
+                if misses >= 3 and out:
+                    break
+                if misses >= 6:
+                    break
+    return out
+
+
+def _inline_abbreviations(text: str) -> dict[str, str]:
+    """„… Energy Management System (EnMS)“ → {"EnMS": "Energy Management System"}: iniciály slov před závorkou
+    (bez spojek a předložek) musí odpovídat velkým písmenům zkratky."""
+    out: dict[str, str] = {}
+    for m in re.finditer(rf"([^\n()]{{3,160}}?)\s*\(\s*({_ABBR_TOKEN})\s*\)", text):
+        abbr = m.group(2)
+        if not _is_abbr(abbr):
+            continue
+        caps = [c for c in abbr if c.isupper()]
+        words = re.findall(r"[\wÁ-ž-]+", m.group(1))
+        picked: list[str] = []
+        need = list(caps)
+        for w in reversed(words):
+            if not need:
+                break
+            picked.insert(0, w)
+            if w.lower() in _STOP:
+                continue
+            if w[0].upper() != need[-1]:
+                picked = []
+                break
+            need.pop()
+        if picked and not need:
+            out.setdefault(abbr, " ".join(picked))
+    return out
+
+
+def extract_abbreviations(doc: Document, max_chars: int | None = None) -> dict[str, str]:
+    """Zkratky dokumentu: oddíl „Zkratky“ v úvodu (prvních RAG_ABBR_CHARS znaků) + definice v závorce v celém textu.
+    Oddíl má přednost (je to oficiální výklad dokumentu)."""
+    text = "\n".join(t for _, t in doc.pages)
+    found = _section_abbreviations(text[:max_chars or cfg.ABBR_CHARS])
+    for a, m in _inline_abbreviations(text).items():
+        found.setdefault(a, m)
+    return parse_abbreviations(found)
+
+
 def extract_rules(doc: Document, max_chars: int | None = None) -> dict:
     """Karta dokumentu z úvodní strany jen pomocí regulárních výrazů. Co nenajde, nechá prázdné."""
     head = "\n".join(t for _, t in doc.pages)[:max_chars or cfg.DOC_META_CHARS]
     meta = empty()
+    meta["abbreviations"] = extract_abbreviations(doc)
     meta["title"] = _title_from_cover(doc, head)
     code = _label(head, r"(?:evidenční\s+)?(?:číslo|označení|kód)(?:\s+(?:směrnice|dokumentu|předpisu|řádu|normy))?")
     if not code:
@@ -214,24 +374,39 @@ Pole:
 - replaces: seznam čísel dokumentů, které tento dokument ruší nebo nahrazuje
 - keywords: 5–12 klíčových slov a frází česky, podle kterých by dokument hledal zaměstnanec letiště
   (témata, místa, role, procesy; rozepiš zkratky, přidej běžná synonyma)
+- abbreviations: zkratky, které text sám vysvětluje (oddíl „Zkratky“ / „Pojmy a zkratky“ nebo „plný název (ZKR)“),
+  jako objekt {"ZKRATKA": "význam"}; význam přesně podle textu, nic nedomýšlej
 Vrať pouze JSON objekt s těmito klíči."""
 
 
 def extract_llm(doc: Document, hints: dict | None = None, max_chars: int | None = None) -> dict:
-    """Karta dokumentu od chat modelu. `hints` = výsledek pravidel (model je ověří a doplní)."""
+    """Karta dokumentu od chat modelu. `hints` = výsledek pravidel (model je ověří a doplní).
+
+    Oddíl zkratek bývá až za titulní stranou a obsahem, mimo úvodní část, kterou model dostává. Pravidla ho
+    proto najdou (nadpis „Zkratky…“) a model dostane celý oddíl navíc – přečte ho i z rozházené tabulky z PDF.
+    Ve výsledku je klíč "_abbr_section" = True, když model oddíl zkratek viděl celý (pak má jeho seznam přednost)."""
     from . import azure_clients as az
-    head = "\n".join(t for _, t in doc.pages)[:max_chars or cfg.DOC_META_CHARS]
-    hint = {k: v for k, v in (hints or {}).items() if v}
+    text = "\n".join(t for _, t in doc.pages)
+    head_len = max_chars or cfg.DOC_META_CHARS
+    head = text[:head_len]
+    spans = abbreviation_sections(text)
+    extra = [text[a:b].strip() for a, b in spans if b > head_len]           # oddíly, které úvodní část nepokryje
+    hint = {k: v for k, v in (hints or {}).items() if v and k != "abbreviations"}
+    if spans:
+        hint["abbreviations"] = ("v textu je oddíl zkratek – vypiš z něj KOMPLETNÍ seznam (všechny řádky), "
+                                 "plus zkratky vysvětlené jinde v textu")
     user = (f"SOUBOR: {doc.source}\n"
             + (f"NÁPOVĚDA (nalezeno pravidly, může být neúplné nebo chybné): {json.dumps(hint, ensure_ascii=False)}\n" if hint else "")
-            + f"\nÚVODNÍ ČÁST DOKUMENTU:\n{head}")
+            + f"\nÚVODNÍ ČÁST DOKUMENTU:\n{head}"
+            + "".join(f"\n\nODDÍL ZKRATEK (dále v dokumentu, tabulka z PDF může mít rozházené řádky a sloupce):\n{s}"
+                      for s in extra))
     raw = az.chat([{"role": "system", "content": META_PROMPT}, {"role": "user", "content": user}],
-                  max_completion_tokens=2500)
+                  max_completion_tokens=8000 if spans else 2500)    # dlouhý seznam zkratek = delší odpověď
     m = re.search(r"\{.*\}", raw, re.DOTALL)
     data = json.loads(m.group(0)) if m else None
     if not isinstance(data, dict):
         raise ValueError(f"nečitelná odpověď modelu: {raw[:200]!r}")
-    return normalize(data)
+    return {**normalize(data), "_abbr_section": bool(spans)}
 
 
 # =============================================================================
@@ -273,7 +448,9 @@ def merge(auto: dict | None, manual: dict | None) -> dict:
     """Ruční hodnoty mají přednost; prázdné ruční pole = nechat automatické."""
     out = normalize(auto)
     for f, v in normalize(manual).items():
-        if v:
+        if f in DICT_FIELDS:
+            out[f] = {**out[f], **v}                      # zkratky: sjednotit, ruční význam vyhrává
+        elif v:
             out[f] = v
     return out
 
@@ -292,12 +469,22 @@ def extract_meta(doc: Document, data: bytes | None = None, mode: str | None = No
     manual = stored.get("manual") or {}
     if not force and sha and stored.get("sha") == sha and stored.get("mode") == mode and stored.get("auto"):
         auto, how = stored["auto"], f"{mode} (uloženo)"
+        if "abbreviations" not in auto:                   # karta uložená před zavedením zkratek → doplnit pravidly
+            auto = {**auto, "abbreviations": extract_abbreviations(doc)}
+            if use_store:
+                save_stored(doc.source, {**stored, "auto": auto})
     else:
         auto = extract_rules(doc)
         how = "rules"
         if mode == "llm":
             try:
-                auto = merge(auto, None) | {k: v for k, v in extract_llm(doc, auto).items() if v}
+                llm = extract_llm(doc, auto)
+                rules_abbr, llm_abbr = auto.get("abbreviations", {}), llm.get("abbreviations", {})
+                # Model viděl celý oddíl zkratek → jeho čtení má přednost (pravidla se u rozházené tabulky z PDF
+                # můžou splést); zkratky, které model vynechal, zůstanou z pravidel. Jinak přednost pravidla.
+                abbr = {**rules_abbr, **llm_abbr} if llm.pop("_abbr_section", False) and llm_abbr \
+                    else {**llm_abbr, **rules_abbr}
+                auto = merge(auto, None) | {k: v for k, v in llm.items() if v} | {"abbreviations": abbr}
                 how = "llm"
             except Exception as e:                      # karta je bonus – dokument se zaindexuje i bez modelu
                 log.warning("Metadata %s: model selhal, používám pravidla: %s", doc.source, e)
@@ -319,6 +506,21 @@ def save_manual(source: str, manual: dict) -> dict:
 # =============================================================================
 # Použití v dokumentu a indexu
 # =============================================================================
+
+def abbreviations_in(text: str, glossary: dict[str, str]) -> dict[str, str]:
+    """Zkratky ze slovníku, které se v textu vyskytují jako samostatné slovo (rozlišuje velikost písmen:
+    „OJ“ ano, „oj“ ne; u zkratek od 3 znaků stačí i malými písmeny – „bozp“)."""
+    if not text or not glossary:
+        return {}
+    tokens = set(re.findall(r"[\wÁ-ž&/.-]+", text))
+    tokens |= {t.strip(".-/") for t in tokens}
+    lower = {t.lower() for t in tokens}
+    out = {}
+    for a, m in glossary.items():
+        if a in tokens or (len(a) >= 3 and a.lower() in lower and " " not in a) or (" " in a and a in text):
+            out[a] = m
+    return out
+
 
 def apply(doc: Document, meta: dict) -> Document:
     """Název z titulní strany místo názvu souboru; karta do doc.meta (enrich ji použije v kontextu úseků)."""
@@ -350,13 +552,16 @@ def card_text(doc: Document, meta: dict) -> str:
         if isinstance(v, list):
             v = ", ".join(v)
         lines.append(f"{LABELS[f]}: {v}")
+    abbr = meta.get("abbreviations") or {}
+    if abbr:
+        lines.append(f"{LABELS['abbreviations']}: " + "; ".join(f"{a} = {m}" for a, m in list(abbr.items())[:60]))
     lines.append(f"Soubor: {doc.source}")
     return "\n".join(lines)
 
 
 def card_chunk(doc: Document, meta: dict) -> Chunk | None:
     """Úsek „karta dokumentu“ (chunk −1). None, když karta nemá nic kromě názvu."""
-    if not any(meta.get(f) for f in ("code", "summary", "scope", "owner", "keywords")):
+    if not any(meta.get(f) for f in ("code", "summary", "scope", "owner", "keywords", "abbreviations")):
         return None
     ctx = " › ".join(p for p in [doc.title, meta.get("code")] if p)
     return Chunk(doc.source, 1, CARD_CHUNK, card_text(doc, meta), heading=CARD_HEADING,

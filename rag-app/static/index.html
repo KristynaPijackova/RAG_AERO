@@ -145,6 +145,16 @@
   .fb button:hover { background: var(--hover); color: var(--text); }
   .fb button.on { background: var(--accent-soft); color: var(--accent); }
   .fb svg { width: 16px; height: 16px; }
+  .fb-why { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; font-size: 13px; }
+  .fb-why .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  .fb-why .chips button { border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 999px;
+    padding: 3px 10px; cursor: pointer; font-size: 12.5px; }
+  .fb-why .chips button.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+  .fb-why textarea { width: 100%; box-sizing: border-box; min-height: 44px; margin-top: 4px; font: inherit; font-size: 12.5px; }
+  .fb-why .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+  .fb-why .retry { border: 1px solid var(--accent); background: var(--accent-soft); color: var(--accent); border-radius: 999px;
+    padding: 4px 12px; cursor: pointer; font-size: 12.5px; }
+  .fb-why small { color: var(--muted); }
   .scoped-note { display: block; font-size: 12px; opacity: .75; margin-top: 4px; }
 
   /* Úvodní obrazovka */
@@ -328,7 +338,7 @@
       </nav>
     </div>
     <div class="side-foot">
-      <nav><a href="/dokumenty">Dokumenty</a><a href="/evaluace">Evaluace</a><a href="/chunking">Porovnat chunking</a><a href="/nahled">Co je v AI Search</a><a href="/trenink">Trénink otázek</a><a href="/auth/logout" data-logout hidden>Odhlásit</a></nav>
+      <nav><a href="/dokumenty">Dokumenty</a><a href="/citelnost">Čitelnost předpisů</a><a href="/evaluace">Evaluace</a><a href="/chunking">Porovnat chunking</a><a href="/nahled">Co je v AI Search</a><a href="/trenink">Trénink otázek</a><a href="/auth/logout" data-logout hidden>Odhlásit</a></nav>
     </div>
   </aside>
   <div class="backdrop" id="backdrop"></div>
@@ -773,6 +783,10 @@ $("scopeClear").addEventListener("click", () => setScope(null));
 $("messages").addEventListener("click", e => {
   const src = e.target.closest?.(".scope-btn")?.dataset.scope;
   if (src) setScope(src);
+  // 🔬 Zkusit znovu důkladně v dokumentu – bez hodnocení 👎 (jinak stejné jako opakování ze zpětné vazby)
+  const retryDoc = e.target.closest?.("[data-retry-doc]")?.dataset.retryDoc;
+  const msg = e.target.closest?.(".msg");
+  if (retryDoc && msg?.dataset.question && !busy) retryInDocument(msg.dataset.question, msg.dataset.answer, retryDoc);
 });
 $("docs").addEventListener("click", e => {
   const src = e.target.closest?.("[data-scope]")?.dataset.scope;
@@ -787,7 +801,7 @@ $("depthBar").addEventListener("change", e => {
 });
 
 // --- Chat ---
-function chatBody(question) {
+function chatBody(question, extra) {
   return JSON.stringify({ question, history, mode: $("mode").value, top_k: +$("topk").value || null,
                           doc_type: $("docType").value || null, debug: $("debug").checked,
                           rewrite: $("rewrite").value || null,
@@ -797,7 +811,7 @@ function chatBody(question) {
                           neighbors: +$("neighbors").value || 0, llm_rerank: $("llmRerank").checked,
                           answer_check: $("answerCheck").value || null, doc_scan: $("docScanMode").value || null,
                           explore: $("explore").value || null, depth: $("depth").value || null,
-                          conversation_id: convId });
+                          conversation_id: convId, ...(extra || {}) });
 }
 
 // Jak se otázka vyložila: navazuje na předchozí? hledáno jako… (režim auto / off / llm)
@@ -845,10 +859,11 @@ function sourcesHtml(meta) {
     const btn = source === scope ? "" :
       ` <button type="button" class="scope-btn" data-scope="${esc(source)}">🔎 Ptát se dál jen v tomto dokumentu</button>`;
     const view = ` <button type="button" class="view-btn" data-view-doc="${esc(source)}">📄 Otevřít dokument</button>`;
+    const retry = ` <button type="button" class="scope-btn" data-retry-doc="${esc(source)}" title="Stejnou otázku položit znovu jen v tomto dokumentu, důkladně (projde ho celý / dohledá okolí); model ví, že předchozí odpověď nesedí. Neukládá se jako hodnocení.">🔬 Zkusit znovu důkladně v tomto dokumentu</button>`;
     const v = cs.find(c => c.validity)?.validity;
     const badge = v ? ` <span class="vbadge" title="${esc(v.label)}">⚠ ${v.state === "future" ? "zatím neúčinný" : "nahrazeno"}</span>` : "";
     return `<div class="src-doc"><span class="letter">${letters.get(source)}</span><b>${esc(source)}</b>${badge} ` +
-      `<small>· ${cs.length} ${cs.length === 1 ? "úryvek" : cs.length < 5 ? "úryvky" : "úryvků"} · str. ${pages}</small>${view}${btn}</div>` +
+      `<small>· ${cs.length} ${cs.length === 1 ? "úryvek" : cs.length < 5 ? "úryvky" : "úryvků"} · str. ${pages}</small>${view}${btn}${retry}</div>` +
       cs.map(c => `<div class="src" id="src-${c.n}"><b>[${c.n}]</b> strana ${c.page}` +
         (c.score != null ? ` · skóre ${(+c.score).toFixed(3)}` : "") +
         (c.llm_score != null ? ` · LLM ${c.llm_score}/3` : "") +
@@ -904,8 +919,8 @@ function feedbackHtml() {
     `<button data-fb="down" title="Špatná odpověď" aria-label="Špatná odpověď">${ICONS.down}</button></div>`;
 }
 
-async function askStream(question, pending) {
-  const r = await fetch("/api/chat/stream", { method: "POST", headers: { "Content-Type": "application/json", "X-Client-Id": CLIENT_ID }, body: chatBody(question) });
+async function askStream(question, pending, extra) {
+  const r = await fetch("/api/chat/stream", { method: "POST", headers: { "Content-Type": "application/json", "X-Client-Id": CLIENT_ID }, body: chatBody(question, extra) });
   if (!r.ok) { const b = await r.json().catch(() => ({})); throw new Error(b.detail || ("HTTP " + r.status)); }
   const reader = r.body.getReader(); const dec = new TextDecoder();
   let buf = "", text = "", meta = { citations: [], mode: "" };
@@ -1013,11 +1028,79 @@ $("messages").addEventListener("click", async e => {
   }
   const rating = btn.dataset.fb;
   msg.querySelectorAll(".fb button[data-fb]").forEach(b => b.classList.toggle("on", b === btn));
-  await api("/api/feedback", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question: msg.dataset.question, answer: msg.dataset.answer, rating, mode: msg.dataset.mode,
-                           conversation_id: msg.dataset.conv || convId, turn: +msg.dataset.turn || null }) })
-    .catch(() => {});
+  msg.querySelector(".fb-why")?.remove();
+  if (rating === "down") msg.querySelector(".fb").insertAdjacentHTML("afterend", whyHtml(msg));
+  await sendFeedback(msg, { rating });
 });
+
+// Důvod 👎 – „správný dokument, špatná informace“ nabídne zeptat se znovu důkladně jen v tom dokumentu
+const REASONS = [["wrong_info", "Správný dokument, špatná informace"], ["wrong_doc", "Špatný dokument"],
+                 ["missing", "Odpověď chybí, ale v dokumentech je"], ["other", "Jiné"]];
+function sendFeedback(msg, extra) {
+  return api("/api/feedback", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ question: msg.dataset.question, answer: msg.dataset.answer, mode: msg.dataset.mode,
+                           conversation_id: msg.dataset.conv || convId, turn: +msg.dataset.turn || null, rating: "down", ...extra }) })
+    .catch(() => {});
+}
+function whyHtml(msg) {
+  const docs = [...new Set((msg._cites || []).filter(c => !c.card).map(c => c.source))];
+  const pick = docs.length > 1
+    ? `<select class="why-doc">${docs.map(d => `<option>${esc(d)}</option>`).join("")}</select>`
+    : docs.length ? `<b class="why-doc-one">${esc(docs[0])}</b>` : "";
+  return `<div class="fb-why"><small>Co bylo špatně?</small>` +
+    `<div class="chips">${REASONS.map(([k, l]) => `<button type="button" data-reason="${k}">${l}</button>`).join("")}</div>` +
+    `<div class="why-info" hidden>` + (docs.length
+      ? `<div class="row"><small>Dokument:</small>${pick}` +
+        `<button type="button" class="retry" title="Stejná otázka znovu jen v tomto dokumentu, důkladně (projde ho celý / dohledá okolí); model ví, že předchozí odpověď byla chybná.">🔬 Zkusit znovu v tomto dokumentu</button></div>`
+      : `<small>Odpověď necituje žádný dokument – zkuste 🔎 u dokumentu v seznamu.</small>`) + `</div>` +
+    `<textarea class="why-comment" placeholder="Co mělo být správně? (nepovinné)"></textarea>` +
+    `<div class="row"><button type="button" class="why-send">Odeslat</button><small class="why-ok"></small></div></div>`;
+}
+function whyState(box) {
+  const doc = box.querySelector(".why-doc")?.value || box.querySelector(".why-doc-one")?.textContent || null;
+  return { reason: box.querySelector(".chips button.on")?.dataset.reason || null, document: doc,
+           comment: box.querySelector(".why-comment").value.trim() || null };
+}
+$("messages").addEventListener("click", async e => {
+  const box = e.target.closest?.(".fb-why"); if (!box) return;
+  const msg = box.closest(".msg");
+  const chip = e.target.closest(".chips button");
+  if (chip) {
+    box.querySelectorAll(".chips button").forEach(b => b.classList.toggle("on", b === chip));
+    box.querySelector(".why-info").hidden = chip.dataset.reason !== "wrong_info";
+    return;
+  }
+  if (e.target.closest(".why-send")) {
+    const st = whyState(box);
+    await sendFeedback(msg, { ...st, document: st.reason === "wrong_info" ? st.document : null });
+    box.querySelector(".why-ok").textContent = "Díky, uloženo.";
+    return;
+  }
+  if (e.target.closest(".retry")) {
+    const st = whyState(box);
+    if (!st.document || busy) return;
+    sendFeedback(msg, { ...st, reason: "wrong_info" });
+    box.querySelector(".why-ok").textContent = "Uloženo, ptám se znovu…";
+    retryInDocument(msg.dataset.question, msg.dataset.answer, st.document);
+  }
+});
+// Stejná otázka znovu: jen v daném dokumentu, důkladně, s poznámkou o chybné předchozí odpovědi
+async function retryInDocument(question, wrongAnswer, doc) {
+  busy = true; autosize();
+  addMessage("user", render(question) + `<span class="scoped-note">↻ znovu, důkladně jen v: ${esc(doc)} (předchozí odpověď byla chybná)</span>`);
+  const pending = addMessage("bot", TYPING);
+  const extra = { source: doc, depth: "thorough", doc_scan: "auto", explore: "llm", retry_of: wrongAnswer };
+  try {
+    const res = $("stream").checked ? await askStream(question, pending, extra)
+      : await api("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: chatBody(question, extra) });
+    pending.innerHTML = render(res.answer, res.citations) + checkHtml(res) + queryHtml(res.query) + sourcesHtml(res) + feedbackHtml();
+    pending.dataset.question = question; pending.dataset.answer = res.answer; pending.dataset.mode = res.mode;
+    pending._cites = res.citations || [];
+    if (res.conversation) { pending.dataset.turn = res.conversation.turn; loadHistory(); }
+    history.push({ role: "user", content: question }, { role: "assistant", content: res.answer, sources: citedSources(res.answer, res.citations) });
+  } catch (err) { pending.className = "msg error"; pending.textContent = "Chyba: " + err.message; }
+  busy = false; autosize();
+}
 
 
 // =============================================================================

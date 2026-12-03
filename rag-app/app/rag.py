@@ -253,6 +253,7 @@ def _card_to_doc(h: dict) -> dict:
             "valid_from": (h.get("valid_from") or "")[:10], "version": meta.get("version") or "",
             "replaces": meta.get("replaces") or [], "keywords": h.get("doc_keywords") or [],
             "doc_type": h.get("doc_type"), "meta_source": meta.get("source") or "",
+            "abbreviations": meta.get("abbreviations") or {},
             "score": h.get("@search.rerankerScore") or h.get("@search.score")}
 
 
@@ -260,6 +261,83 @@ def _cards(filter: str | None = None) -> list[dict]:
     flt = " and ".join(p for p in ["is_card eq true", filter] if p)
     res = az.search({"search": "*", "filter": flt, "select": CARD_SELECT, "top": 1000})
     return [_card_to_doc(h) for h in res.get("value", [])]
+
+
+# =============================================================================
+# Zkratky (slovník z karet dokumentů, app/doc_meta.py)
+# =============================================================================
+
+_glossary: dict = {"at": 0.0, "map": {}}
+_glossary_lock = threading.Lock()
+
+
+def glossary() -> dict[str, list[dict]]:
+    """{zkratka: [{"meaning", "sources": [dokumenty]}]} ze všech karet. Stejná zkratka může mít v různých
+    dokumentech různý význam – pak je víc položek. Drží se RAG_ABBR_TTL sekund (1 dotaz na karty)."""
+    with _glossary_lock:
+        if time.time() - _glossary["at"] > cfg.ABBR_TTL:
+            try:
+                _ensure_schema_once()
+                out: dict[str, dict[str, list[str]]] = {}
+                for card in _cards():
+                    for a, m in (card.get("abbreviations") or {}).items():
+                        out.setdefault(a, {}).setdefault(m, []).append(card["name"])
+                _glossary["map"] = {a: sorted(({"meaning": m, "sources": s} for m, s in ms.items()),
+                                              key=lambda x: -len(x["sources"])) for a, ms in out.items()}
+            except Exception as e:                       # bez karet / bez indexu → bez zkratek
+                log.warning("Slovník zkratek se nepodařilo načíst: %s", e)
+            _glossary["at"] = time.time()
+        return _glossary["map"]
+
+
+def invalidate_glossary() -> None:
+    _glossary["at"] = 0.0
+
+
+def _meanings(abbr: str, gl: dict, prefer: set[str] | None = None, limit: int = 2) -> list[str]:
+    """Významy zkratky; přednost má význam z dokumentů v `prefer` (ze kterých je úryvek)."""
+    items = gl.get(abbr) or []
+    if prefer:
+        items = sorted(items, key=lambda x: not (prefer & set(x["sources"])))
+    return [x["meaning"] for x in items[:limit]]
+
+
+def expand_query(query: str) -> tuple[str, dict[str, list[str]]]:
+    """K dotazu připíše význam zkratek, které obsahuje: „Kdo schvaluje SeMS?“ →
+    „Kdo schvaluje SeMS? (SeMS = Security Management System)“. A naopak, když dotaz obsahuje plné znění
+    („security management system“), připíše zkratku – fulltext pak najde úseky, kde je jen zkratka.
+    Bez volání modelu. Vrací (dotaz, {zkratka: [významy]})."""
+    gl = glossary() if cfg.ABBR_EXPAND and query and query.strip() != "*" else {}
+    if not gl:
+        return query, {}
+    flat = {a: items[0]["meaning"] for a, items in gl.items()}
+    found = {a: _meanings(a, gl) for a in doc_meta.abbreviations_in(query, flat)}
+    ql = query.lower()
+    for a, items in gl.items():                          # plné znění v dotazu → přidat zkratku
+        if a not in found and any(len(x["meaning"]) >= 8 and x["meaning"].lower() in ql for x in items):
+            found[a] = []
+    if not found:
+        return query, {}
+    parts = [f"{a} = {' / '.join(ms)}" if ms else a for a, ms in list(found.items())[:6]]
+    return f"{query} ({'; '.join(parts)})", found
+
+
+def abbreviations_for_hits(hits: list[dict], limit: int = 25) -> dict[str, str]:
+    """Zkratky použité v úryvcích s významem (podle dokumentu úryvku) – pro model, ať je umí vysvětlit."""
+    gl = glossary() if cfg.ABBR_PROMPT else {}
+    if not gl or not hits:
+        return {}
+    flat = {a: items[0]["meaning"] for a, items in gl.items()}
+    out: dict[str, str] = {}
+    for h in hits:
+        if h.get("is_card"):
+            continue
+        for a in doc_meta.abbreviations_in(h.get("parent") or h.get("content") or "", flat):
+            if a not in out:
+                out[a] = _meanings(a, gl, {h.get("source")}, 1)[0]
+            if len(out) >= limit:
+                return out
+    return out
 
 
 def search_documents(query: str | None = None, *, top: int = 20, doc_type: str | None = None,
@@ -385,6 +463,9 @@ def search(query: str, mode: str | None = None, top_k: int | None = None, filter
         raise ValueError(f"Neznámý režim vyhledávání: {mode} (povolené: {', '.join(cfg.SEARCH_MODES)})")
 
     _ensure_schema_once()
+    query, expanded = expand_query(query)               # zkratky ↔ plné znění (RAG_ABBR_EXPAND)
+    if expanded:
+        log.info("Zkratky v dotazu: %s", json.dumps(expanded, ensure_ascii=False))
     body: dict = {"select": select or SELECT, "top": top_k}
     if filter:
         body["filter"] = filter
@@ -1034,13 +1115,31 @@ def context_block(hits: list[dict]) -> str:
     return "\n\n".join(blocks) or "(žádné relevantní úryvky nebyly nalezeny)"
 
 
-def build_messages(question: str, hits: list[dict], history: list[dict] | None = None) -> list[dict]:
-    """Zprávy pro model: systémový prompt, poslední část konverzace, očíslované úryvky + otázka."""
+def retry_hint(previous_answer: str | None) -> str:
+    """Poznámka pro opakovaný dotaz po zpětné vazbě „správný dokument, špatná informace“."""
+    prev = (previous_answer or "").strip()
+    if not prev:
+        return ""
+    return ("Uživatel označil předchozí odpověď na tuto otázku za CHYBNOU: dokument je správný, ale informace "
+            "v odpovědi neodpovídá tomu, na co se ptá (např. jiné místo, jiná varianta, jiná skupina osob nebo "
+            f"neúplný postup). Předchozí odpověď byla: «{prev[:1200]}». Hledej v dokumentu jinou, přesnější "
+            "informaci; neopakuj chybnou odpověď. Když v úryvcích správná informace není, řekni to.")
+
+
+def build_messages(question: str, hits: list[dict], history: list[dict] | None = None,
+                   hint: str | None = None) -> list[dict]:
+    """Zprávy pro model: systémový prompt, poslední část konverzace, očíslované úryvky + otázka
+    (+ poznámka `hint`, např. po zpětné vazbě „špatná informace“)."""
     context = context_block(hits)
     messages = [{"role": "system", "content": cfg.system_prompt()}]
     recent = [m for m in (history or []) if m.get("role") in ("user", "assistant")][-cfg.HISTORY_MESSAGES:]
     messages += [{"role": m["role"], "content": m["content"]} for m in recent]
-    messages.append({"role": "user", "content": f"Úryvky z dokumentů:\n\n{context}\n\nOtázka: {question}"})
+    note = f"\n\nPoznámka: {hint}" if hint else ""
+    abbr = abbreviations_for_hits(hits)                 # význam zkratek z oddílu „Zkratky“ dokumentů (RAG_ABBR_PROMPT)
+    abbr_block = ("\n\nZkratky v úryvcích (podle dokumentů):\n" + "\n".join(f"- {a} = {m}" for a, m in abbr.items())
+                  if abbr else "")
+    messages.append({"role": "user",
+                     "content": f"Úryvky z dokumentů:\n\n{context}{abbr_block}\n\nOtázka: {question}{note}"})
     return messages
 
 
@@ -1064,7 +1163,8 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
                           expand_refs: bool | None = None, neighbors: int | None = None,
                           llm_rerank_on: bool | None = None, info: dict | None = None,
                           source: str | None = None, doc_scan_mode: str | None = None,
-                          explore_mode: str | None = None) -> tuple[list[dict], str, list[str]]:
+                          explore_mode: str | None = None, hint: str | None = None
+                          ) -> tuple[list[dict], str, list[str]]:
     """Vyhledání pro otázku v konverzaci. Vrací (úryvky, režim, použité dotazy).
     `info` (volitelný dict) se doplní o výklad otázky: navazuje / dotaz / předpisy z předchozí odpovědi
     a u průchodu celým dokumentem i `doc_scan` (počty úseků, volání, důvod, proč se neprovedl).
@@ -1082,7 +1182,7 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
         raise ValueError(f"Neznámý režim dohledání okolí: {explore_mode}")
 
     def _explore(q: str, hits: list[dict], used: str, m: str = explore_mode) -> tuple[list[dict], str]:
-        hits, xinfo = explore(q, hits, m)
+        hits, xinfo = explore(f"{q}\n({hint})" if hint else q, hits, m)
         if info is not None and m != "off":
             info["explore"] = xinfo
         return hits, used + _explore_label(xinfo)
@@ -1103,6 +1203,8 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
         # Navazující otázku nejdřív převedeme na samostatnou – extrakce nevidí konverzaci
         interp = interpret_question(question, history, "auto" if rewrite == "multi" else rewrite)
         scan_q = question if not interp["follow_up"] else f"{question}\n(v kontextu konverzace: {interp['query']})"
+        if hint:
+            scan_q += f"\n({hint})"
         scan_hits, scan_info = doc_scan(scan_q, source)
         interp["doc_scan"] = scan_info
         if info is not None:
@@ -1270,22 +1372,23 @@ def answer(question: str, history: list[dict] | None = None, *, mode: str | None
            min_reranker_score: float | None = None, expand_refs: bool | None = None,
            neighbors: int | None = None, llm_rerank_on: bool | None = None,
            answer_check: str | None = None, source: str | None = None, doc_scan: str | None = None,
-           explore: str | None = None, depth: str | None = None) -> dict:
+           explore: str | None = None, depth: str | None = None, retry_of: str | None = None) -> dict:
     """Odpověď s citacemi. S debug=True vrací i dotazy, úryvky a zprávy poslané modelu.
     answer_check (off|flag|fix): výsledek kontroly je v result["check"]; u fix je v "answer" opravené znění."""
     check_mode = _check_mode(answer_check)
     preset = cfg.depth_preset(depth)                 # fast / thorough; výslovné explore / doc_scan mají přednost
     explore, doc_scan = explore or preset["explore"], doc_scan or preset["doc_scan"]
+    hint = retry_hint(retry_of)                      # opakování po zpětné vazbě „správný dokument, špatná informace“
     if not az.index_exists():
         return {"answer": NO_DOCS, "citations": [], "mode": "-"}
-    info: dict = {"depth": depth or cfg.DEPTH}
+    info: dict = {"depth": depth or cfg.DEPTH, **({"retry": True} if hint else {})}
     hits, used_mode, queries = retrieve_for_question(
         question, history, mode=mode, top_k=top_k, filter=filter, rewrite=rewrite,
         vector_weight=vector_weight, min_reranker_score=min_reranker_score, expand_refs=expand_refs,
         neighbors=neighbors, llm_rerank_on=llm_rerank_on, info=info, source=source, doc_scan_mode=doc_scan,
-        explore_mode=explore)
+        explore_mode=explore, hint=hint)
     mark_validity(hits)
-    messages = build_messages(question, hits, history)
+    messages = build_messages(question, hits, history, hint)
     result = {"answer": az.chat(messages, cfg.MAX_COMPLETION_TOKENS), "mode": used_mode,
               "citations": citations(hits), "query": info}
     if check_mode != "off":
@@ -1304,13 +1407,14 @@ def answer_stream(question: str, history: list[dict] | None = None, *, mode: str
                   neighbors: int | None = None, llm_rerank_on: bool | None = None,
                   answer_check: str | None = None, source: str | None = None,
                   doc_scan: str | None = None, explore: str | None = None,
-                  depth: str | None = None) -> Iterator[dict]:
+                  depth: str | None = None, retry_of: str | None = None) -> Iterator[dict]:
     """Stejné jako answer(), ale po událostech: nejdřív `meta` (zdroje), pak `delta` (kousky textu), nakonec `done`.
     S kontrolou odpovědi přijde po posledním `delta` ještě `check` (výsledek) a u opravy předtím `replace`
     (celý opravený text, který nahradí streamovanou odpověď)."""
     check_mode = _check_mode(answer_check)
     preset = cfg.depth_preset(depth)                 # fast / thorough; výslovné explore / doc_scan mají přednost
     explore, doc_scan = explore or preset["explore"], doc_scan or preset["doc_scan"]
+    hint = retry_hint(retry_of)                      # opakování po zpětné vazbě „správný dokument, špatná informace“
     if not az.index_exists():
         yield {"type": "meta", "mode": "-", "citations": []}
         yield {"type": "delta", "text": NO_DOCS}
@@ -1318,14 +1422,14 @@ def answer_stream(question: str, history: list[dict] | None = None, *, mode: str
         return
     if source and doc_scan == "auto":
         yield {"type": "status", "text": f"Procházím celý dokument „{source}“…"}
-    info: dict = {"depth": depth or cfg.DEPTH}
+    info: dict = {"depth": depth or cfg.DEPTH, **({"retry": True} if hint else {})}
     hits, used_mode, queries = retrieve_for_question(
         question, history, mode=mode, top_k=top_k, filter=filter, rewrite=rewrite,
         vector_weight=vector_weight, min_reranker_score=min_reranker_score, expand_refs=expand_refs,
         neighbors=neighbors, llm_rerank_on=llm_rerank_on, info=info, source=source, doc_scan_mode=doc_scan,
-        explore_mode=explore)
+        explore_mode=explore, hint=hint)
     mark_validity(hits)
-    messages = build_messages(question, hits, history)
+    messages = build_messages(question, hits, history, hint)
     meta = {"type": "meta", "mode": used_mode, "citations": citations(hits), "answer_check": check_mode, "query": info}
     if debug:
         meta["debug"] = _debug(messages, hits, filter, queries)

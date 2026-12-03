@@ -83,8 +83,11 @@ resource cuEmbedding 'Microsoft.CognitiveServices/accounts/deployments@2024-10-0
   }
 }
 
+// PE až po deploymentech modelů – dokud účet zpracovává deployment, je ve stavu Accepted a PE selže
+// (AccountProvisioningStateInvalid)
 module pe 'privateEndpoint.bicep' = {
   name: 'pe-docai'
+  dependsOn: [ cuCompletion, cuEmbedding ]
   params: {
     name: 'pe-${ais.name}'
     location: location

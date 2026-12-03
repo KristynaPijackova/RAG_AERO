@@ -776,10 +776,17 @@ def enrich(doc: Document, chunks: list[Chunk], mode: str | None = None) -> list[
         return chunks
     code = (doc.meta or {}).get("code")                 # číslo předpisu z titulní strany (app/doc_meta.py)
     title = f"{doc.title} ({code})" if code and code not in doc.title else doc.title
+    glossary = ((doc.meta or {}).get("abbreviations") or {}) if cfg.ABBR_CONTEXT else {}
+    from .doc_meta import abbreviations_in
     for c in chunks:
         if c.meta.get("card"):                           # karta dokumentu má kontext už z doc_meta
             continue
         c.meta["context"] = " › ".join(p for p in [title, c.heading] if p)
+        # Zkratky z oddílu „Zkratky“ dokumentu, které úsek používá → jejich význam do kontextu, aby úsek
+        # s „SeMS“ našel i dotaz „Security Management System“ (a naopak). Nejvýš 8 na úsek.
+        used = list(abbreviations_in(c.text, glossary).items())[:8]
+        if used:
+            c.meta["context"] += " | Zkratky: " + "; ".join(f"{a} = {m}" for a, m in used)
     if mode == "llm":
         if len(chunks) > cfg.ENRICH_MAX_CHUNKS:
             log.warning("%s: %d úseků > RAG_ENRICH_MAX_CHUNKS=%d, obohacuji jen názvem", doc.source, len(chunks),

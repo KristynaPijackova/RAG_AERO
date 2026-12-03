@@ -24,6 +24,20 @@ neví, ze které směrnice je, a otázka „Která směrnice řeší přístup d
    má přednost před automatikou a přežije přeindexování.
 5. **Cache**: karta se ukládá s otiskem obsahu souboru – přeindexování ani synchronizace model znovu nevolají.
 
+## Zkratky
+
+Směrnice mají zkratky vysvětlené na začátku (oddíl „Zkratky“ / „Pojmy a zkratky“). Ty se vytáhnou do karty
+spolu s definicemi typu „bezpečnost a ochrana zdraví při práci (BOZP)“ z celého textu a ze všech karet vznikne slovník.
+Oddíl najdou pravidla podle nadpisu, přečte ho ale model (celý, i když je až za obsahem) – zvládne i tabulku, kterou
+PDF rozháže. Pravidla doplní, co model vynechal, a jsou záloha, když model selže. Pořád 1 volání modelu na dokument.
+
+- **Dotaz**: „Kdo odpovídá za SeMS?“ se hledá jako „Kdo odpovídá za SeMS? (SeMS = Security Management System)“
+  a dotaz s plným zněním dostane zkratku – fulltext tak najde úsek, ať je v něm zkratka, nebo plné znění.
+- **Úseky**: úsek, který zkratku používá, má v kontextu její význam (embedding i fulltext; po přeindexování).
+- **Odpověď**: model dostane pod úryvky seznam použitých zkratek s významem podle dokumentu, takže je umí vysvětlit.
+- **Oprava**: v kartě dokumentu na stránce Dokumenty (řádky `ZKRATKA = význam`), ruční význam má přednost.
+- Stejná zkratka může mít v různých dokumentech různý význam – použije se význam z dokumentu úryvku.
+
 ## Jak to nasadit na existující index
 
 1. Nasadit novou verzi aplikace (schéma indexu se doplní při startu).

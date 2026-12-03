@@ -105,6 +105,7 @@
 <header class="top">
   <div class="logo" aria-hidden="true">LP</div>
   <h1>Dokumenty</h1>
+  <a class="back" href="/citelnost">Čitelnost předpisů</a>
   <a class="back" href="/evaluace">Evaluace</a>
   <a class="back" href="/">← Zpět do chatu</a>
   <a class="back" href="/auth/logout" data-logout hidden>Odhlásit</a>
@@ -259,11 +260,13 @@ let DOCS = [], RESULTS = null, OPEN = null;
 const CAN_EDIT = () => document.documentElement.dataset.role === "admin";
 const FIELDS = [["code", "Číslo"], ["title", "Název"], ["summary", "O čem dokument je", "area"], ["scope", "Rozsah platnosti", "area"],
   ["owner", "Garant"], ["approved_by", "Schválil"], ["valid_from", "Účinnost od", "date"], ["version", "Verze / vydání"],
-  ["replaces", "Nahrazuje / ruší", "list"], ["keywords", "Klíčová slova", "list"]];
+  ["replaces", "Nahrazuje / ruší", "list"], ["keywords", "Klíčová slova", "list"],
+  ["abbreviations", "Zkratky (ZKRATKA = význam, každá na řádek)", "dict"]];
 const czDate = iso => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || ""); return m ? `${+m[3]}. ${+m[2]}. ${m[1]}` : ""; };
 const plural = (n, a, b, c) => n === 1 ? a : n >= 2 && n <= 4 ? b : c;
 function haystack(d) {
-  return [d.name, d.title, d.code, d.summary, d.scope, d.owner, d.approved_by, d.doc_type, ...(d.keywords || []), ...(d.replaces || [])]
+  return [d.name, d.title, d.code, d.summary, d.scope, d.owner, d.approved_by, d.doc_type, ...(d.keywords || []), ...(d.replaces || []),
+    ...Object.entries(d.abbreviations || {}).flat()]
     .filter(Boolean).join(" ").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
 }
 function docCell(d) {
@@ -283,12 +286,13 @@ function docCell(d) {
 }
 function detailRow(d) {
   const ro = CAN_EDIT() ? "" : " readonly";
-  const val = (k, t) => t === "list" ? (d[k] || []).join(", ") : t === "date" ? (d[k] || "") : (d[k] || "");
+  const val = (k, t) => t === "list" ? (d[k] || []).join(", ") : t === "dict" ? Object.entries(d[k] || {}).map(([a, m]) => `${a} = ${m}`).join("\n")
+    : (d[k] || "");
   const inputs = FIELDS.map(([k, label, t]) => {
     const id = `m_${k}`;
-    const ctrl = t === "area" ? `<textarea id="${id}" data-k="${k}"${ro}>${esc(val(k, t))}</textarea>`
+    const ctrl = t === "area" || t === "dict" ? `<textarea id="${id}" data-k="${k}"${t === "dict" ? ' rows="6"' : ""}${ro}>${esc(val(k, t))}</textarea>`
       : `<input id="${id}" data-k="${k}" type="${t === "date" ? "date" : "text"}" value="${esc(val(k, t))}"${ro}>`;
-    return `<div class="field${t === "area" ? " wide" : ""}"><label for="${id}">${label}${t === "list" ? " (oddělte čárkou)" : ""}</label>${ctrl}</div>`;
+    return `<div class="field${t === "area" || t === "dict" ? " wide" : ""}"><label for="${id}">${label}${t === "list" ? " (oddělte čárkou)" : ""}</label>${ctrl}</div>`;
   }).join("");
   const src = { manual: "ručně upraveno", llm: "vytaženo modelem", rules: "vytaženo pravidly" }[(d.meta_source || "").split(" ")[0]] || d.meta_source || "";
   return `<tr class="detail"><td colspan="3"><div class="meta-form" data-name="${esc(d.name)}">${inputs}</div>
@@ -309,6 +313,7 @@ function drawDocs() {
         <a class="act" href="/?view=${enc(d.name)}" title="Otevřít dokument v náhledu v chatu">📄 Náhled</a>
         <a class="act" href="/?scope=${enc(d.name)}" title="Otevřít chat, který hledá jen v tomto dokumentu">🔎 Ptát se</a>
         <a class="act" href="/chunking?file=${enc(d.name)}" title="Porovnat strategie chunkingu na tomto dokumentu">✂ Chunking</a>
+        <a class="act" href="/citelnost?file=${enc(d.name)}" title="Zpětná vazba autorovi: jak dokument upravit, aby s ním AI lépe pracovala">🧾 Čitelnost</a>
         <button type="button" class="act del admin-only" data-del="${esc(d.name)}">Smazat</button>
       </div></td></tr>${OPEN === d.name ? detailRow(DOCS.find(x => x.name === d.name) || d) : ""}`).join("")
     : `<tr><td colspan="3" class="empty">${DOCS.length ? "Žádný dokument neodpovídá hledání." : "Zatím žádné dokumenty."}</td></tr>`;

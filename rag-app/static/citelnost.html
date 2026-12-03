@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strojová čitelnost předpisů – RAG hackathon</title>
+<script src="/static/role.js"></script>
+<style>
+  /* Zpětná vazba autorům předpisů: posudek modelu + rychlá kontrola pravidly. Volá POST /api/citelnost
+     (app/citelnost.py). Nic se neukládá ani nezapisuje do indexu. */
+  :root {
+    --bg: #f6f7f9; --surface: #ffffff; --ink: #1d2330; --muted: #5b6474; --line: #e0e4ea;
+    --blue: #0b6bcb; --blue-soft: #e8f1fb; --orange: #a8520c; --orange-soft: #fbeadb;
+    --green: #2e7d4f; --green-soft: #e3f3e9; --red: #b3261e; --red-soft: #fbe5e3; --code: #f0f3f7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171c; --surface: #1c2027; --ink: #e7e9ee; --muted: #a0aab9; --line: #2c323c;
+      --blue: #5aa2ef; --blue-soft: #1f2e40; --orange: #f2a45e; --orange-soft: #3a2a1a;
+      --green: #7fd0a0; --green-soft: #183326; --red: #ff8a80; --red-soft: #3b1f1d; --code: #161a20; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.55 "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--ink); }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 24px 16px 64px; display: flex; flex-direction: column; gap: 20px; }
+  h1, h2, h3 { margin: 0; line-height: 1.25; }
+  h1 { font-size: 26px; } h2 { font-size: 17px; } h3 { font-size: 15px; }
+  p { margin: 0; }
+  a { color: var(--blue); }
+  .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--orange); }
+  .lead { color: var(--muted); max-width: 90ch; }
+  .topline { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: baseline; }
+  .links { display: flex; gap: 16px; flex-wrap: wrap; }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); min-width: 0; }
+  select, input[type=file] { font: inherit; font-size: 14px; color: var(--ink); background: var(--bg); border: 1.5px solid var(--line); border-radius: 8px; padding: 6px 8px; max-width: 100%; }
+  select { min-width: 320px; }
+  textarea { font: 13.5px/1.5 Consolas, "Cascadia Mono", monospace; color: var(--ink); background: var(--bg); border: 1.5px solid var(--line); border-radius: 8px; padding: 8px 10px; width: 100%; resize: vertical; }
+  #context { font-family: inherit; font-size: 14px; }
+  label.check { display: flex; gap: 6px; align-items: center; font-size: 14px; color: var(--ink); }
+  button, .btn { font: inherit; font-size: 14px; border-radius: 8px; padding: 7px 14px; cursor: pointer; border: 1.5px solid var(--line); background: var(--surface); color: var(--ink); text-decoration: none; }
+  button.primary { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; }
+  button.chip { padding: 3px 10px; border-radius: 999px; font-size: 13px; }
+  button.chip[aria-pressed=true] { background: var(--blue-soft); border-color: var(--blue); color: var(--blue); }
+  button:disabled { opacity: .6; cursor: default; }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  .or { color: var(--muted); font-size: 13px; padding-bottom: 8px; }
+  .note { font-size: 13.5px; color: var(--muted); }
+  .note.err { color: var(--red); }
+  .hero { display: grid; grid-template-columns: 1fr auto; gap: 18px; align-items: start; }
+  .rating { text-align: right; white-space: nowrap; }
+  .stars { font-size: 22px; letter-spacing: 2px; color: var(--orange); }
+  .score { font-size: 13px; color: var(--muted); }
+  .score b { font-size: 18px; color: var(--ink); }
+  .pill { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 9px; border-radius: 999px; background: var(--code); color: var(--muted); white-space: nowrap; }
+  .pill.high, .pill.critical, .pill.bad { background: var(--red-soft); color: var(--red); }
+  .pill.medium, .pill.important, .pill.warn { background: var(--orange-soft); color: var(--orange); }
+  .pill.low, .pill.tip, .pill.ok { background: var(--blue-soft); color: var(--blue); }
+  .pill.good { background: var(--green-soft); color: var(--green); }
+  ul.plain { margin: 0; padding-left: 20px; }
+  ul.plain li { margin: 2px 0; }
+  .strengths li::marker { content: "✓  "; color: var(--green); }
+  .filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
+  .rec { border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; background: var(--surface); }
+  .rec.high { border-left-color: var(--red); } .rec.medium { border-left-color: var(--orange); } .rec.low { border-left-color: var(--blue); }
+  .rec .head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+  .rec .loc { font-size: 12.5px; color: var(--muted); }
+  .quote { border-left: 3px solid var(--line); padding: 2px 0 2px 10px; color: var(--muted); font-size: 13.5px; font-style: italic; }
+  .quote small { font-style: normal; margin-left: 6px; }
+  .lbl { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-right: 6px; }
+  .example { background: var(--code); border-radius: 8px; padding: 10px 12px; font-size: 13.5px; overflow-x: auto; }
+  .example pre { margin: 0; white-space: pre-wrap; font: inherit; }
+  .example table { border-collapse: collapse; margin: 4px 0; font-size: 13px; }
+  .example th, .example td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
+  .example th { background: var(--surface); }
+  .cols2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .outline { font-size: 13.5px; margin: 0; padding: 0; list-style: none; }
+  .outline li { padding: 2px 0; border-bottom: 1px dashed var(--line); }
+  .outline small { color: var(--muted); }
+  .q { padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .q:last-child { border-bottom: none; }
+  .q small { display: block; color: var(--muted); }
+  .finding { border-top: 1px solid var(--line); padding: 10px 0; display: flex; flex-direction: column; gap: 4px; }
+  .finding:first-child { border-top: none; }
+  .finding .why, .finding .fix { font-size: 13.5px; }
+  .finding .fix { color: var(--green); }
+  .finding .ex { font-size: 12.5px; color: var(--muted); }
+  .passed li { color: var(--green); font-size: 13.5px; }
+  .cats { display: flex; flex-wrap: wrap; gap: 8px; }
+  .cat { font-size: 12.5px; border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; }
+  .cat b { font-variant-numeric: tabular-nums; }
+  dl.card { display: grid; grid-template-columns: 170px 1fr; gap: 4px 12px; margin: 0; font-size: 13.5px; }
+  dl.card dt { color: var(--muted); }
+  dl.card dd { margin: 0; }
+  dl.card dd.missing { color: var(--red); }
+  details > summary { cursor: pointer; font-weight: 600; }
+  .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--blue); border-radius: 50%; animation: spin 1s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (max-width: 760px) { .hero, .cols2 { grid-template-columns: 1fr; } .rating { text-align: left; } select { min-width: 0; width: 100%; } dl.card { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topline">
+    <div>
+      <p class="eyebrow">RAG hackathon · pro autory předpisů</p>
+      <h1>Strojová čitelnost předpisu</h1>
+    </div>
+    <div class="links"><a href="/">← Chat</a><a href="/dokumenty">Dokumenty</a><a href="/chunking">Porovnat chunking</a>
+      <a href="/auth/logout" data-logout hidden>Odhlásit</a></div>
+  </div>
+  <p class="lead">Zpětná vazba k předpisu: jak upravit strukturu, tabulky, odkazy a formulace, aby s dokumentem
+    AI asistent (i člověk) pracoval spolehlivě. Jazykový model přečte dokument tak, jak ho vidí indexace,
+    a navrhne konkrétní úpravy s ukázkou. Dokument se nikam neukládá – můžete zkontrolovat i rozpracovanou verzi.</p>
+
+  <section class="panel" aria-labelledby="h-doc">
+    <h2 id="h-doc">Dokument</h2>
+    <div class="row">
+      <div class="field"><label for="blob">Z úložiště (zaindexované dokumenty)</label>
+        <select id="blob"><option value="">– načítám –</option></select></div>
+      <span class="or">nebo</span>
+      <div class="field"><label for="file">Nahrát rozpracovanou verzi (neukládá se)</label>
+        <input type="file" id="file" accept=".pdf,.docx,.txt,.md"></div>
+    </div>
+    <div class="row">
+      <label class="check" title="Jedno volání chat modelu na dokument (desítky sekund). Bez něj jen rychlá kontrola pravidly – zdarma a hned.">
+        <input type="checkbox" id="llm" checked> Posudek jazykovým modelem (struktura, tabulky, odkazy, návrhy úprav)</label>
+    </div>
+    <div class="field" id="ctxBox"><label for="context">Doplňující kontext pro model (nepovinné)</label>
+      <textarea id="context" rows="3" maxlength="8000" placeholder="Např.: Jde o návod pro obsluhu odbavovací přepážky, čtou ho agenti handlingu. U nás platí, že každá směrnice má oddíl „Související dokumenty“. Zkratka ŘLP = Řízení letového provozu…"></textarea></div>
+    <details id="promptBox">
+      <summary>Pokyny pro model (systémový prompt) <span class="note" id="promptState"></span></summary>
+      <p class="note" style="margin:8px 0">Takto model dostane zadání. Můžete ho upravit – změna platí jen pro vaše kontroly
+        v tomto prohlížeči, nikam se neukládá. Za pokyny se připojí doplňující kontext a pevný formát odpovědi (ten upravit nejde,
+        podle něj se odpověď zobrazuje). Uživatelská zpráva pak obsahuje rozpoznanou osnovu, nálezy rychlé kontroly a text dokumentu.</p>
+      <textarea id="prompt" rows="18" maxlength="20000" spellcheck="false"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button type="button" id="promptReset">Vrátit výchozí pokyny</button>
+      </div>
+      <details style="margin-top:10px"><summary class="note">Pevný formát odpovědi</summary>
+        <pre class="example" id="outputFormat" style="white-space:pre-wrap"></pre></details>
+    </details>
+    <div class="row">
+      <button type="button" class="primary" id="run">Zkontrolovat</button>
+      <span class="note" id="status" role="status" aria-live="polite"></span>
+    </div>
+  </section>
+
+  <div id="out" hidden style="display:flex;flex-direction:column;gap:20px"></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const PRIO = { high: "Vysoká priorita", medium: "Střední", low: "Nízká" };
+let data = null, aspectFilter = "";
+
+// --- Ukázky od modelu: Markdown tabulky → HTML tabulka, zbytek jako text ---------------------
+function renderExample(md) {
+  const lines = String(md || "").split("\n");
+  let html = "", buf = [], table = [];
+  const flushText = () => { if (buf.length) { html += `<pre>${esc(buf.join("\n"))}</pre>`; buf = []; } };
+  const flushTable = () => {
+    if (!table.length) return;
+    const rows = table.filter(r => !/^\|?\s*:?-{2,}/.test(r.trim())).map(r => r.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim()));
+    html += "<table>" + rows.map((r, i) => "<tr>" + r.map(c => i === 0 ? `<th>${esc(c)}</th>` : `<td>${esc(c)}</td>`).join("") + "</tr>").join("") + "</table>";
+    table = [];
+  };
+  for (const ln of lines) {
+    if (/^\s*\|.*\|\s*$/.test(ln)) { flushText(); table.push(ln); }
+    else { flushTable(); buf.push(ln); }
+  }
+  flushTable(); flushText();
+  return html;
+}
+
+async function loadFiles() {
+  try {
+    const r = await fetch("/api/chunking/files");
+    const j = await r.json();
+    const pre = new URLSearchParams(location.search).get("file");
+    $("blob").innerHTML = `<option value="">– vyberte dokument –</option>` +
+      (j.files || []).map(f => `<option${f === pre ? " selected" : ""}>${esc(f)}</option>`).join("");
+    if (pre && (j.files || []).includes(pre)) run();
+  } catch { $("blob").innerHTML = `<option value="">(úložiště není dostupné – nahrajte soubor)</option>`; }
+}
+
+// --- Pokyny pro model a doplňující kontext (pamatují se v prohlížeči) ---------------------------
+let DEFAULT_PROMPT = "";
+const store = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} };
+const recall = k => { try { return localStorage.getItem(k); } catch { return null; } };
+const promptEdited = () => DEFAULT_PROMPT && $("prompt").value.trim() !== DEFAULT_PROMPT.trim();
+function promptState() { $("promptState").textContent = promptEdited() ? "· upraveno" : "· výchozí"; }
+
+async function loadPrompt() {
+  try {
+    const j = await (await fetch("/api/citelnost/prompt")).json();
+    DEFAULT_PROMPT = j.prompt || "";
+    $("outputFormat").textContent = j.output_format || "";
+    $("prompt").value = recall("citelnost.prompt") || DEFAULT_PROMPT;
+  } catch { $("promptState").textContent = "· nepodařilo se načíst"; }
+  $("context").value = recall("citelnost.context") || "";
+  promptState();
+}
+$("prompt").addEventListener("input", () => { store("citelnost.prompt", promptEdited() ? $("prompt").value : null); promptState(); });
+$("context").addEventListener("input", () => store("citelnost.context", $("context").value || null));
+$("promptReset").addEventListener("click", () => { $("prompt").value = DEFAULT_PROMPT; store("citelnost.prompt", null); promptState(); });
+$("llm").addEventListener("change", () => { $("ctxBox").hidden = $("promptBox").hidden = !$("llm").checked; });
+
+$("file").addEventListener("change", () => { if ($("file").files.length) $("blob").value = ""; });
+$("blob").addEventListener("change", () => { if ($("blob").value) $("file").value = ""; });
+$("run").addEventListener("click", run);
+
+async function run() {
+  const fd = new FormData();
+  if ($("file").files.length) fd.append("file", $("file").files[0]);
+  else if ($("blob").value) fd.append("blob", $("blob").value);
+  else { $("status").className = "note err"; $("status").textContent = "Vyberte dokument nebo nahrajte soubor."; return; }
+  const llm = $("llm").checked;
+  fd.append("llm", llm ? "true" : "false");
+  if (llm && promptEdited()) fd.append("prompt", $("prompt").value);
+  if (llm && $("context").value.trim()) fd.append("context", $("context").value.trim());
+  $("run").disabled = true;
+  $("status").className = "note";
+  $("status").innerHTML = `<span class="spinner"></span>` + (llm ? "Model čte dokument a připravuje doporučení (obvykle 30–90 s)…" : "Kontroluji…");
+  const t0 = Date.now();
+  try {
+    const r = await fetch("/api/citelnost", { method: "POST", body: fd });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || `Chyba ${r.status}`);
+    data = j; aspectFilter = "";
+    render();
+    $("status").textContent = `Hotovo za ${Math.round((Date.now() - t0) / 1000)} s.`;
+  } catch (e) {
+    $("status").className = "note err"; $("status").textContent = e.message;
+  } finally { $("run").disabled = false; }
+}
+
+function render() {
+  const d = data, rv = d.llm, out = $("out");
+  out.hidden = false;
+  let html = "";
+
+  // --- Shrnutí -------------------------------------------------------------------------
+  const stars = rv && rv.rating ? "★".repeat(rv.rating) + "☆".repeat(5 - rv.rating) : "";
+  html += `<section class="panel"><div class="hero"><div style="display:flex;flex-direction:column;gap:10px">
+      <h2>${esc(d.document.name)}</h2>
+      <p class="note">${esc(d.document.format.toUpperCase())} · ${d.document.pages || "?"} str. · ${Number(d.document.chars || 0).toLocaleString("cs-CZ")} znaků textu
+        ${d.document.tagged_pdf === false ? " · PDF bez tagů" : ""}${d.document.heading_styles != null ? ` · ${d.document.heading_styles} nadpisů se stylem` : ""}</p>
+      ${rv ? `<p>${esc(rv.summary)}</p>` : d.llm_error ? `<p class="note err">Posudek modelem se nepodařil: ${esc(d.llm_error)}. Níže je jen rychlá kontrola pravidly.</p>`
+           : `<p class="note">Posudek modelem nebyl zapnutý – níže je jen rychlá kontrola pravidly.</p>`}
+      ${rv && rv.strengths.length ? `<div><span class="lbl">Co je dobře</span><ul class="plain strengths">${rv.strengths.map(s => `<li>${esc(s)}</li>`).join("")}</ul></div>` : ""}
+    </div>
+    <div class="rating">
+      ${stars ? `<div class="stars" title="Hodnocení modelem ${rv.rating}/5" aria-label="Hodnocení modelem ${rv.rating} z 5">${stars}</div>` : ""}
+      <div class="score">Rychlá kontrola <b>${d.score}</b>/100</div>
+      <span class="pill ${esc(d.grade_class)}">${esc(d.grade)}</span>
+      <div style="margin-top:10px"><button type="button" id="dl">⇩ Stáhnout zprávu (.md)</button></div>
+    </div></div>
+    ${rv && rv.truncated ? `<p class="note">Dokument je dlouhý – model četl prvních ${rv.chars.toLocaleString("cs-CZ")} znaků.</p>` : ""}
+  </section>`;
+
+  // --- Doporučení modelu ----------------------------------------------------------------
+  if (rv) {
+    const counts = {};
+    rv.recommendations.forEach(r => counts[r.aspect] = (counts[r.aspect] || 0) + 1);
+    html += `<section class="panel" aria-labelledby="h-rec">
+      <div class="topline"><h2 id="h-rec">Doporučení k úpravě (${rv.recommendations.length})</h2>
+        <span class="note">model ${esc(rv.model)}${rv.custom_prompt ? " · upravené pokyny" : ""}${rv.context ? " · s doplňujícím kontextem" : ""} · ověřte před úpravou předpisu</span></div>
+      <div class="filters">Oblast:
+        <button type="button" class="chip" data-aspect="" aria-pressed="${!aspectFilter}">vše</button>
+        ${Object.entries(rv.aspects).filter(([k]) => counts[k]).map(([k, v]) =>
+          `<button type="button" class="chip" data-aspect="${k}" aria-pressed="${aspectFilter === k}">${esc(v)} (${counts[k]})</button>`).join("")}
+      </div>
+      <div id="recs" style="display:flex;flex-direction:column;gap:12px">${recsHtml()}</div>
+    </section>`;
+
+    // --- Osnova: současná × navržená -------------------------------------------------------
+    const cur = d.structure.outline || [];
+    html += `<section class="panel" aria-labelledby="h-out"><h2 id="h-out">Osnova</h2>
+      <div class="cols2">
+        <div><h3>Jak ji vidí AI teď</h3><p class="note" style="margin:4px 0 8px">Nadpisy rozpoznané při dělení na úseky. Co tu chybí, to úsek nenese jako kontext.</p>
+          ${cur.length ? `<ul class="outline">${cur.map(o => `<li style="padding-left:${(o.path.length - 1) * 16}px">${esc(o.path[o.path.length - 1])}
+            <small>· str. ${o.page} · ${o.chars.toLocaleString("cs-CZ")} zn.</small></li>`).join("")}</ul>` : `<p class="note err">Žádné nadpisy nerozpoznány.</p>`}</div>
+        <div><h3>Navržená osnova</h3><p class="note" style="margin:4px 0 8px">Návrh modelu – podklad k úvaze, ne povinná šablona.</p>
+          ${rv.outline.length ? `<ul class="outline">${rv.outline.map(o => {
+            const depth = (String(o).match(/^\s*(\d+(?:\.\d+)*)/) || ["", ""])[1].split(".").length - 1;
+            return `<li style="padding-left:${Math.max(0, depth) * 16}px">${esc(o)}</li>`; }).join("")}</ul>`
+            : `<p class="note">Model členění měnit nenavrhuje.</p>`}</div>
+      </div></section>`;
+
+    if (rv.questions.length) {
+      html += `<section class="panel" aria-labelledby="h-q"><h2 id="h-q">Otázky, na které dokument neodpovídá jednoznačně</h2>
+        <p class="note">Takovou otázku může zaměstnanec položit chatbotu – a dostane nejistou nebo vyhýbavou odpověď.</p>
+        <div>${rv.questions.map(q => `<div class="q">❓ ${esc(q.question)}<small>${esc(q.why)}</small></div>`).join("")}</div></section>`;
+    }
+  }
+
+  // --- Rychlá kontrola pravidly -------------------------------------------------------------
+  html += `<section class="panel" aria-labelledby="h-rules">
+    <details ${rv ? "" : "open"}><summary id="h-rules">Rychlá kontrola pravidly – ${d.findings.length} nálezů
+      (${["critical", "important", "tip"].map(s => `${d.counts[s]} ${d.severity_labels[s].toLowerCase()}`).join(", ")})</summary>
+      <p class="note" style="margin:8px 0">Automatické kontroly bez modelu: textová vrstva, styly nadpisů, tabulky, obrázky, údaje na úvodní straně,
+        zkratky, odkazy „viz výše“. Mohou se splést – berte je jako upozornění.</p>
+      <div class="cats" style="margin-bottom:8px">${d.categories.map(c => `<span class="cat">${esc(c.label)}: <b>${c.issues ? `−${c.lost}` : "✓"}</b></span>`).join("")}</div>
+      <div>${d.findings.map(f => `<div class="finding">
+        <div><span class="pill ${f.severity}">${esc(d.severity_labels[f.severity])}</span> <b>${esc(f.title)}</b></div>
+        <div class="why">${esc(f.why)}</div>
+        <div class="fix">→ ${esc(f.fix)}</div>
+        ${f.items.length ? `<ul class="plain ex">${f.items.map(i => `<li>${esc(i)}</li>`).join("")}</ul>` : ""}
+        ${f.examples.length ? `<ul class="plain ex">${f.examples.map(e => `<li>str. ${e.page}: ${esc(e.text)}</li>`).join("")}</ul>` : ""}
+      </div>`).join("") || `<p class="note">Bez nálezů.</p>`}</div>
+      ${d.passed.length ? `<ul class="plain passed" style="margin-top:8px">${d.passed.map(p => `<li>✓ ${esc(p.text)}</li>`).join("")}</ul>` : ""}
+    </details>
+    ${d.card ? `<details><summary>Co AI vyčte z úvodní strany (karta dokumentu)</summary>
+      <dl class="card" style="margin-top:10px">${["code", "title", "summary", "scope", "owner", "approved_by", "valid_from", "version", "replaces"].map(k => {
+        const v = Array.isArray(d.card[k]) ? d.card[k].join(", ") : d.card[k];
+        return `<dt>${esc(d.card_labels[k] || k)}</dt><dd class="${v ? "" : "missing"}">${v ? esc(v) : "nenalezeno"}</dd>`; }).join("")}
+        <dt>Zkratky</dt><dd>${Object.keys(d.card.abbreviations || {}).length ? esc(Object.entries(d.card.abbreviations).slice(0, 30).map(([a, m]) => `${a} = ${m}`).join("; ")) : "<span class='note'>žádné</span>"}</dd>
+      </dl><p class="note" style="margin-top:8px">Pravidlová extrakce (regulární výrazy). Při indexaci kartu ještě doplňuje model.</p></details>` : ""}
+  </section>`;
+
+  out.innerHTML = html;
+  out.querySelectorAll("[data-aspect]").forEach(b => b.addEventListener("click", () => {
+    aspectFilter = b.dataset.aspect;
+    out.querySelectorAll("[data-aspect]").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.aspect === aspectFilter)));
+    $("recs").innerHTML = recsHtml();
+  }));
+  $("dl").addEventListener("click", download);
+}
+
+function recsHtml() {
+  const rv = data.llm;
+  const list = rv.recommendations.filter(r => !aspectFilter || r.aspect === aspectFilter);
+  if (!list.length) return `<p class="note">Model nemá k této oblasti doporučení.</p>`;
+  return list.map(r => `<article class="rec ${r.priority}">
+    <div class="head"><span class="pill ${r.priority}">${PRIO[r.priority]}</span><span class="pill">${esc(rv.aspects[r.aspect])}</span>
+      <h3>${esc(r.title || r.suggestion.slice(0, 80))}</h3></div>
+    ${r.location ? `<div class="loc">📍 ${esc(r.location)}</div>` : ""}
+    ${r.quote ? `<div class="quote">„${esc(r.quote)}“<small title="${r.quote_found ? "Citace se v dokumentu našla" : "Citaci se v textu nepodařilo dohledat – model ji mohl přeformulovat"}">${r.quote_found ? "✓" : "⚠ nenalezeno v textu"}</small></div>` : ""}
+    ${r.problem ? `<div><span class="lbl">Proč</span>${esc(r.problem)}</div>` : ""}
+    ${r.suggestion ? `<div><span class="lbl">Návrh</span>${esc(r.suggestion)}</div>` : ""}
+    ${r.example ? `<div class="example"><span class="lbl">Ukázka</span>${renderExample(r.example)}</div>` : ""}
+  </article>`).join("");
+}
+
+// --- Export zprávy pro autora (Markdown) -----------------------------------------------------
+function download() {
+  const d = data, rv = d.llm, L = [];
+  L.push(`# Strojová čitelnost: ${d.document.name}`, "", `*${new Date().toLocaleDateString("cs-CZ")}*`, "");
+  if (rv) {
+    L.push(`**Hodnocení modelem:** ${rv.rating ?? "?"}/5 · **Rychlá kontrola:** ${d.score}/100 (${d.grade})`, "", rv.summary, "");
+    if (rv.strengths.length) L.push("## Co je dobře", "", ...rv.strengths.map(s => `- ${s}`), "");
+    L.push("## Doporučení k úpravě", "");
+    rv.recommendations.forEach((r, i) => {
+      L.push(`### ${i + 1}. ${r.title || r.suggestion.slice(0, 80)}`, "", `*${PRIO[r.priority]} · ${rv.aspects[r.aspect]}${r.location ? " · " + r.location : ""}*`, "");
+      if (r.quote) L.push(`> ${r.quote}`, "");
+      if (r.problem) L.push(`**Proč:** ${r.problem}`, "");
+      if (r.suggestion) L.push(`**Návrh:** ${r.suggestion}`, "");
+      if (r.example) L.push("**Ukázka:**", "", r.example, "");
+    });
+    if (rv.outline.length) L.push("## Navržená osnova", "", ...rv.outline.map(o => `- ${o}`), "");
+    if (rv.questions.length) L.push("## Otázky, na které dokument neodpovídá jednoznačně", "", ...rv.questions.map(q => `- ${q.question} – ${q.why}`), "");
+  } else {
+    L.push(`**Rychlá kontrola:** ${d.score}/100 (${d.grade})`, "");
+  }
+  L.push("## Rychlá kontrola pravidly", "");
+  d.findings.forEach(f => {
+    L.push(`- **${d.severity_labels[f.severity]}: ${f.title}** – ${f.why} *Doporučení:* ${f.fix}`);
+    f.items.forEach(i => L.push(`  - ${i}`));
+  });
+  const blob = new Blob([L.join("\n")], { type: "text/markdown;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `citelnost_${d.document.name.replace(/\.[^.]+$/, "")}.md`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+loadPrompt();
+loadFiles();
+</script>
+</body>
+</html>

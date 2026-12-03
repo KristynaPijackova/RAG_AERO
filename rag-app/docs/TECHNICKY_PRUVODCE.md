@@ -133,6 +133,23 @@ přednost a přežije přeindexování. Dokumentům zaindexovaným před zaveden
 v kontextu úseků se do embeddingů dostanou až přeindexováním). `RAG_DOC_CARD=false` vypne úsek karty
 (pole zůstanou). Vyzkoušení na souboru bez Azure: `python -m scripts.doc_meta smernice.pdf --mode rules --card`.
 
+**Zkratky** jsou součást karty. Bere se oddíl „Zkratky / Pojmy a zkratky / Seznam použitých zkratek“ v prvních
+`RAG_ABBR_CHARS` (20 000) znacích (řádky „SeMS Security Management System“, „OJ – organizační jednotka“, tabulka
+z DOCX „ICAO | …“) a definice v závorce kdekoli v textu („bezpečnost a ochrana zdraví při práci (BOZP)“ – iniciály
+slov musí sedět na zkratku). V režimu `llm` pravidla oddíl jen najdou a model ho dostane celý (od nadpisu po další
+nadpis, max. `RAG_ABBR_LLM_CHARS` = 12 000 znaků) navíc k úvodní části – přečte i tabulku, kterou PDF rozházelo
+(sloupce pod sebou). Jeho seznam pak má přednost, pravidla doplní, co vynechal. Ze všech karet vznikne
+slovník (`GET /api/abbreviations`, `python -m scripts.doc_meta --abbr [filtr]`); stejná zkratka může mít v různých
+dokumentech různý význam. Použití (každé jde vypnout):
+
+| Proměnná | Co dělá |
+|---|---|
+| `RAG_ABBR_EXPAND` | k dotazu připíše význam zkratek („SeMS“ → „SeMS (SeMS = Security Management System)“) a k plnému znění zkratku – fulltext najde úsek, ať je v něm zkratka, nebo plné znění; bez volání modelu |
+| `RAG_ABBR_CONTEXT` | při indexaci přidá do kontextu úseku význam zkratek, které úsek používá (max. 8, jen z oddílu téhož dokumentu) – projeví se po přeindexování |
+| `RAG_ABBR_PROMPT` | model dostane pod úryvky seznam v nich použitých zkratek s významem (z dokumentu úryvku) |
+
+Zkratky jde opravit a doplnit ručně v kartě dokumentu (řádky `ZKRATKA = význam`); ruční význam má přednost.
+
 ## 4. Vyhledávání (`app/rag.py`)
 
 | Parametr | Frontend | Skript | Env | Co dělá |
