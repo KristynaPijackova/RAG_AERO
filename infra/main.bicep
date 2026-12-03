@@ -58,6 +58,14 @@ param deployApi bool = false
 param apiImage string = 'mcr.microsoft.com/k8se/quickstart:latest'
 param apiTargetPort int = 80
 param entraClientId string = ''
+@description('Název secretu v Key Vaultu s client ID app registrace (přednost před entraClientId).')
+param entraClientIdKvName string = ''
+@description('Tenant ID app registrace. Prázdné = tenant, do kterého se nasazuje.')
+param entraTenantId string = ''
+@description('Název secretu v Key Vaultu s tenant ID (přednost před entraTenantId).')
+param entraTenantIdKvName string = ''
+@description('URI Key Vaultu se secrety přihlášení. Prázdné = Key Vault tohoto prostředí.')
+param ssoKeyVaultUri string = ''
 @secure()
 param entraClientSecret string = ''
 @description('Název secretu v Key Vaultu s client secretem app registrace (doporučeno místo entraClientSecret).')
@@ -175,6 +183,10 @@ module app 'modules/app.bicep' = {
     apiImage: apiImage
     apiTargetPort: apiTargetPort
     entraClientId: entraClientId
+    entraClientIdKvName: entraClientIdKvName
+    entraTenantId: entraTenantId
+    entraTenantIdKvName: entraTenantIdKvName
+    ssoKeyVaultUri: ssoKeyVaultUri
     entraClientSecret: entraClientSecret
     entraClientSecretKvName: entraClientSecretKvName
     authAdmin: authAdmin

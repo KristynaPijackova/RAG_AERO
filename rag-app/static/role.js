@@ -9,6 +9,19 @@
       border: 1px solid var(--border, #ddd); color: var(--muted, #666); margin-left: 4px; vertical-align: 1px; }`;
   document.head.appendChild(css);
 
+  // Přihlášení přes Entra ID vypršelo → API vrátí 401 s hlavičkou X-Login-Required → znovu přihlásit
+  // (většinou bez hesla, SSO) a vrátit se na stejnou stránku. Bez vyskakovacích oken, jen přesměrování.
+  const origFetch = window.fetch.bind(window);
+  let redirecting = false;
+  window.fetch = async (...args) => {
+    const r = await origFetch(...args);
+    if (r.status === 401 && r.headers.get("X-Login-Required") && !redirecting) {
+      redirecting = true;
+      location.href = "/auth/login?next=" + encodeURIComponent(location.pathname + location.search);
+    }
+    return r;
+  };
+
   window.ME = fetch("/api/me", { headers: { "Accept": "application/json" } })
     .then(r => r.ok ? r.json() : {})
     .catch(() => ({}))

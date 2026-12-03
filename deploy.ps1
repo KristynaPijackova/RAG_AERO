@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  Nasazení RAG chatbota do uzavřené VNET (private endpointy, Entra ID login).
+  Nasazení RAG chatbota do uzavřené VNET (private endpointy, Entra ID login přímo v aplikaci – MSAL).
 
 .DESCRIPTION
   1. Kontroly (subscription, resource providery, RG, kvóta OpenAI)
@@ -41,6 +41,15 @@ param(
     # Název secretu v Key Vaultu s client secretem app registrace (Container App si ho čte managed identitou).
     # Vyplněné = skript secret nevytváří ani nečte z $env:ENTRA_CLIENT_SECRET.
     [string] $EntraClientSecretKvName = '',
+    # Client ID a tenant ID z Key Vaultu (názvy secretů), např. -EntraClientIdKvName AgentNorma-rag-app-sso-app-id
+    # -EntraTenantIdKvName AgentNorma-rag-app-sso-tenant-id -EntraClientSecretKvName AgentNorma-rag-app-sso-secret
+    [string] $EntraClientIdKvName = '',
+    [string] $EntraTenantIdKvName = '',
+    # Tenant ID přímo (prázdné = tenant, do kterého se nasazuje)
+    [string] $EntraTenantId = '',
+    # Key Vault se secrety přihlášení, pokud to není Key Vault tohoto prostředí (identita aplikace na něm
+    # potřebuje roli Key Vault Secrets User a musí být dostupný z VNET)
+    [string] $SsoKeyVaultName = '',
     # Role v aplikaci: názvy app rolí nebo object ID skupin z tokenu (oddělené čárkou)
     [string] $AuthAdmin = 'Admin',
     [string] $AuthUser = 'Uzivatel',
@@ -140,13 +149,20 @@ Write-Step '3/6 App registrace pro přihlášení přes Entra ID'
 $clientId = $EntraClientId
 $clientSecret = ''
 $createdAppReg = $false
-if (-not $SkipAuth -and $EntraClientSecretKvName -and -not $EntraClientId) {
-    throw '-EntraClientSecretKvName vyžaduje i -EntraClientId (secret v Key Vaultu patří existující app registraci).'
+if (-not $SkipAuth -and $EntraClientSecretKvName -and -not ($EntraClientId -or $EntraClientIdKvName)) {
+    throw '-EntraClientSecretKvName vyžaduje i -EntraClientId nebo -EntraClientIdKvName (secret v Key Vaultu patří existující app registraci).'
+}
+if (-not $SkipAuth -and $EntraClientIdKvName -and -not $EntraClientSecretKvName) {
+    throw '-EntraClientIdKvName vyžaduje i -EntraClientSecretKvName (client secret ze stejného Key Vaultu).'
 }
 if ($SkipAuth) {
-    $clientId = ''                  # jinak by Bicep Easy Auth přesto zapnul (authEnabled = !empty(entraClientId))
+    $clientId = ''                  # jinak by Bicep přihlášení přesto zapnul (authEnabled = !empty(entraClientId))
     $EntraClientSecretKvName = ''
-    Write-Warn2 'Easy Auth vypnutý (-SkipAuth). Web bude veřejně přístupný BEZ přihlášení!'
+    $EntraClientIdKvName = ''
+    $EntraTenantIdKvName = ''
+    Write-Warn2 'Přihlášení vypnuté (-SkipAuth). Web bude veřejně přístupný BEZ přihlášení!'
+} elseif ($EntraClientIdKvName) {
+    Write-Ok "Přihlášení z Key Vaultu: client ID '$EntraClientIdKvName', secret '$EntraClientSecretKvName'$(if ($EntraTenantIdKvName) { ", tenant '$EntraTenantIdKvName'" })"
 } elseif ($clientId -and $EntraClientSecretKvName) {
     Write-Ok "Používám existující app registraci: $clientId, secret z Key Vaultu: $EntraClientSecretKvName"
 } elseif ($clientId) {
@@ -154,7 +170,7 @@ if ($SkipAuth) {
     $clientSecret = $env:ENTRA_CLIENT_SECRET
     if (-not $clientSecret) {
         Write-Warn2 'ENTRA_CLIENT_SECRET není nastaven – zkouším vytvořit nový secret (musíte být owner app registrace).'
-        $clientSecret = Invoke-Az ad app credential reset --id $clientId --append --display-name 'easyauth' --years 1 --query password -o tsv
+        $clientSecret = Invoke-Az ad app credential reset --id $clientId --append --display-name 'rag-web' --years 1 --query password -o tsv
     }
 } elseif (-not $WhatIf) {
     $displayName = "$Prefix-rag-web"
@@ -163,7 +179,7 @@ if ($SkipAuth) {
         --enable-id-token-issuance true --query appId -o tsv
     Invoke-Az ad app update --id $clientId --identifier-uris "api://$clientId" | Out-Null
     Invoke-Az ad sp create --id $clientId | Out-Null
-    $clientSecret = Invoke-Az ad app credential reset --id $clientId --append --display-name 'easyauth' --years 1 --query password -o tsv
+    $clientSecret = Invoke-Az ad app credential reset --id $clientId --append --display-name 'rag-web' --years 1 --query password -o tsv
     $createdAppReg = $true
     Write-Ok "App registrace vytvořena: $clientId"
 } else {
@@ -188,6 +204,10 @@ $parameters = @{
         entraClientId        = @{ value = $clientId }
         entraClientSecret    = @{ value = $clientSecret }
         entraClientSecretKvName = @{ value = $EntraClientSecretKvName }
+        entraClientIdKvName  = @{ value = $EntraClientIdKvName }
+        entraTenantId        = @{ value = $EntraTenantId }
+        entraTenantIdKvName  = @{ value = $EntraTenantIdKvName }
+        ssoKeyVaultUri       = @{ value = $(if ($SsoKeyVaultName) { "https://$SsoKeyVaultName.vault.azure.net/" } else { '' }) }
         authAdmin            = @{ value = $AuthAdmin }
         authUser             = @{ value = $AuthUser }
         authAdminKvName      = @{ value = $AuthAdminKvName }
@@ -225,11 +245,26 @@ Write-Ok "Deployment '$deploymentName' dokončen."
 # -----------------------------------------------------------------------------
 Write-Step '5/6 Redirect URI v app registraci'
 # -----------------------------------------------------------------------------
-$redirectUri = "https://$($o.webFqdn.value)/.auth/login/aad/callback"
+# Přihlášení dělá aplikace (MSAL): návrat po přihlášení na /auth/callback, po odhlášení na /auth/odhlaseno.
+# Ostatní redirect URI app registrace (např. jiné aplikace) se zachovají, odebere se jen starý Easy Auth callback.
+$webBase = "https://$($o.webFqdn.value)"
+$redirectUris = @("$webBase/auth/callback", "$webBase/auth/odhlaseno")
+if ($EntraClientIdKvName -and -not $SkipAuth) {
+    $ssoKv = if ($SsoKeyVaultName) { $SsoKeyVaultName } else { $o.keyVaultName.value }
+    $clientId = & az keyvault secret show --vault-name $ssoKv -n $EntraClientIdKvName --query value -o tsv 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $clientId) {
+        $clientId = ''
+        Write-Warn2 "Client ID z Key Vaultu '$ssoKv' nejde přečíst (IP v allowlistu? role Secrets User/Officer?)."
+    }
+}
 if ($clientId -and -not $SkipAuth) {
-    & az ad app update --id $clientId --web-redirect-uris $redirectUri 2>$null
-    if ($LASTEXITCODE -eq 0) { Write-Ok "Redirect URI nastaveno: $redirectUri" }
-    else { Write-Warn2 "Nepodařilo se nastavit redirect URI – požádejte vlastníka app registrace o přidání: $redirectUri" }
+    $existing = @(& az ad app show --id $clientId --query 'web.redirectUris' -o json 2>$null | ConvertFrom-Json)
+    $keep = @($existing | Where-Object { $_ -and $_ -ne "$webBase/.auth/login/aad/callback" -and $_ -notin $redirectUris })
+    & az ad app update --id $clientId --web-redirect-uris @($keep + $redirectUris) 2>$null
+    if ($LASTEXITCODE -eq 0) { Write-Ok "Redirect URI nastaveno: $($redirectUris -join ', ')" }
+    else { Write-Warn2 "Nepodařilo se nastavit redirect URI – požádejte vlastníka app registrace o přidání (platforma Web): $($redirectUris -join ', ')" }
+} elseif (-not $SkipAuth) {
+    Write-Warn2 "Do app registrace doplňte redirect URI (platforma Web): $($redirectUris -join ', ')"
 }
 
 # -----------------------------------------------------------------------------

@@ -8,11 +8,12 @@ import json
 import logging
 import re
 from contextlib import asynccontextmanager
+from urllib.parse import urlencode
 from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -44,20 +45,21 @@ app = FastAPI(title="RAG hackathon", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 # --- Přihlášení a role (app/auth.py) --------------------------------------------------
-# AUTH_MODE=entra: Entra ID přes Easy Auth, role Admin / Uživatel z claimů roles/groups
-#   (AUTH_ADMIN, AUTH_USER). Uživatel nesmí nic, co mění index nebo úložiště – endpointy
-#   s `dependencies=ADMIN` níž.
+# AUTH_MODE=entra: Entra ID přímo v aplikaci (MSAL, /auth/login → /auth/callback), role Admin / Uživatel
+#   z claimů roles/groups (AUTH_ADMIN, AUTH_USER). Uživatel nesmí nic, co mění index nebo úložiště –
+#   endpointy s `dependencies=ADMIN` níž.
 # AUTH_MODE=basic (výchozí s APP_PASSWORD): společné jméno a heslo, všichni Admin.
 # AUTH_MODE=off (výchozí bez APP_PASSWORD): bez přihlášení, všichni Admin.
 OPEN_PATHS = {"/api/health"}           # pro kontroly dostupnosti
 ADMIN = [Depends(auth.require_admin)]
+app.include_router(auth.router)        # /auth/login, /auth/callback, /auth/logout, /auth/odhlaseno
 
 _NO_ROLE_HTML = """<!doctype html><meta charset="utf-8"><title>Přístup odepřen</title>
 <body style="font:16px/1.6 system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 16px">
 <h1 style="font-size:22px">Nemáte přístup do aplikace</h1>
 <p>Jste přihlášeni jako <b>{user}</b>, ale váš účet není ve skupině pro tuto aplikaci (Admin ani Uživatel).
 Požádejte správce o přidání. Pokud vás právě přidal, odhlaste se a přihlaste znovu.</p>
-<p><a href="/.auth/logout">Odhlásit se</a></p></body>"""
+<p><a href="/auth/logout">Odhlásit se</a></p></body>"""
 
 
 @app.middleware("http")
@@ -67,13 +69,18 @@ async def auth_middleware(request: Request, call_next):
         return await call_next(request)
 
     if auth.MODE == "entra":
-        p = auth.principal(request)
-        if p is None:
-            # Easy Auth nepustí nepřihlášené dál – chybějící hlavička znamená chybnou konfiguraci → zavřít
-            log.warning("AUTH chybí X-MS-CLIENT-PRINCIPAL %s %s (je zapnutý Easy Auth?)", request.method, path)
-            return Response("Nepřihlášeno.", status_code=401, media_type="text/plain; charset=utf-8")
-        request.state.principal = p
-        request.state.role = auth.entra_role(p)
+        if path in auth.OPEN_PATHS:
+            return await call_next(request)
+        s = auth.session(request)
+        if s is None or not s.get("oid"):
+            # Nepřihlášen nebo vypršelo: API → 401 (frontend v role.js přesměruje na přihlášení), stránky → přihlášení
+            if path.startswith("/api/"):
+                return Response(json.dumps({"detail": "Přihlášení vypršelo, přihlaste se znovu."}, ensure_ascii=False),
+                                status_code=401, media_type="application/json", headers={"X-Login-Required": "1"})
+            target = path + ("?" + request.url.query if request.url.query else "")
+            return RedirectResponse("/auth/login?" + urlencode({"next": target}), status_code=302)
+        request.state.user = s
+        request.state.role = s.get("role")
         if request.state.role is None:
             user = auth.user_name(request) or "?"
             log.info("AUTH bez role %s %s %s", user, request.method, path)
@@ -129,7 +136,7 @@ class ReindexRequest(BaseModel):
 
 
 def _user(request: Request) -> str | None:
-    # Easy Auth (Entra ID) vkládá jméno přihlášeného uživatele do hlavičky (jen v režimu entra – jinak by šla podvrhnout)
+    # Jméno přihlášeného uživatele z Entra ID (jen v režimu entra, z podepsané cookie)
     return auth.user_name(request)
 
 

@@ -1,6 +1,6 @@
 // =============================================================================
 // APLIKAČNÍ VRSTVA: ACR (Premium + PE), Container Apps Environment ve VNET,
-// web (jediná služba z internetu, chráněná Entra ID) a volitelně interní API.
+// web (jediná služba z internetu, přihlášení Entra ID přímo v aplikaci) a volitelně interní API.
 // Nasazuje se do RG use casu (spolu se vším ostatním).
 // =============================================================================
 
@@ -41,13 +41,25 @@ param deployApi bool = false
 param apiImage string = 'mcr.microsoft.com/k8se/quickstart:latest'
 param apiTargetPort int = 80
 
-@description('Client ID app registrace pro Easy Auth. Prázdné = bez přihlášení (NEDOPORUČENO).')
+// Přihlášení přes Entra ID dělá aplikace sama (MSAL, app/auth.py) – env SSO_CLIENT_ID, SSO_TENANT_ID,
+// SSO_CLIENT_SECRET. Každou hodnotu jde zadat přímo, nebo jako název secretu v Key Vaultu (ssoKeyVaultUri,
+// výchozí = Key Vault tohoto prostředí). Container App ji pak čte managed identitou (Key Vault Secrets User).
+// Přihlášení je zapnuté, když je zadané client ID (hodnota nebo název secretu).
+@description('Client ID app registrace. Prázdné (a prázdné entraClientIdKvName) = bez přihlášení (NEDOPORUČENO).')
 param entraClientId string = ''
+@description('Název secretu v Key Vaultu s client ID app registrace (přednost před entraClientId).')
+param entraClientIdKvName string = ''
+@description('Tenant ID app registrace. Prázdné = tenant, do kterého se nasazuje.')
+param entraTenantId string = ''
+@description('Název secretu v Key Vaultu s tenant ID (přednost před entraTenantId).')
+param entraTenantIdKvName string = ''
 @secure()
 param entraClientSecret string = ''
 @description('Název secretu v Key Vaultu s client secretem app registrace. Vyplněné = Container App si secret čte z KV (managed identitou) a entraClientSecret se nepoužije.')
 #disable-next-line secure-secrets-in-params // je to jen název secretu, ne hodnota
 param entraClientSecretKvName string = ''
+@description('URI Key Vaultu se secrety přihlášení (https://<kv>.vault.azure.net/). Prázdné = Key Vault tohoto prostředí. Jiný Key Vault musí být z VNET dostupný a identita aplikace na něm potřebuje roli Key Vault Secrets User.')
+param ssoKeyVaultUri string = ''
 @description('Hodnoty claimů roles/groups pro roli Admin (název app role nebo object ID skupiny, oddělené čárkou).')
 param authAdmin string = 'Admin'
 @description('Hodnoty claimů roles/groups pro roli Uživatel (bez nahrávání do indexu).')
@@ -62,11 +74,21 @@ param allowedIpRanges array = []
 
 var suffix = take(uniqueString(resourceGroup().id), 6)
 var cleanPrefix = toLower(replace(prefix, '-', ''))
-var authSecretName = 'microsoft-provider-authentication-secret'
-var authEnabled = !empty(entraClientId)
-var authSecret = empty(entraClientSecretKvName)
-  ? { name: authSecretName, value: entraClientSecret }
-  : { name: authSecretName, keyVaultUrl: '${keyVaultUri}secrets/${entraClientSecretKvName}', identity: appIdentityId }
+var authEnabled = !empty(entraClientId) || !empty(entraClientIdKvName)
+var ssoKvUrl = '${empty(ssoKeyVaultUri) ? keyVaultUri : (endsWith(ssoKeyVaultUri, '/') ? ssoKeyVaultUri : '${ssoKeyVaultUri}/')}secrets/'
+var ssoSecrets = concat(
+  [ empty(entraClientSecretKvName)
+    ? { name: 'sso-client-secret', value: entraClientSecret }
+    : { name: 'sso-client-secret', keyVaultUrl: '${ssoKvUrl}${entraClientSecretKvName}', identity: appIdentityId } ],
+  empty(entraClientIdKvName) ? [] : [ { name: 'sso-client-id', keyVaultUrl: '${ssoKvUrl}${entraClientIdKvName}', identity: appIdentityId } ],
+  empty(entraTenantIdKvName) ? [] : [ { name: 'sso-tenant-id', keyVaultUrl: '${ssoKvUrl}${entraTenantIdKvName}', identity: appIdentityId } ])
+var ssoEnv = [
+  empty(entraClientIdKvName) ? { name: 'SSO_CLIENT_ID', value: entraClientId } : { name: 'SSO_CLIENT_ID', secretRef: 'sso-client-id' }
+  empty(entraTenantIdKvName)
+    ? { name: 'SSO_TENANT_ID', value: empty(entraTenantId) ? tenant().tenantId : entraTenantId }
+    : { name: 'SSO_TENANT_ID', secretRef: 'sso-tenant-id' }
+  { name: 'SSO_CLIENT_SECRET', secretRef: 'sso-client-secret' }
+]
 // Role (AUTH_ADMIN / AUTH_USER) buď přímo, nebo z Key Vaultu: Container App secret s keyVaultUrl → env secretRef.
 // Hodnotu čte managed identita aplikace (Key Vault Secrets User). Bez verze v URL se změna v KV načte
 // do ~30 min, do aplikace se dostane až po restartu revize (env se čte při startu kontejneru).
@@ -74,11 +96,11 @@ var kvUrl = '${keyVaultUri}secrets/'
 var roleSecrets = concat(
   empty(authAdminKvName) ? [] : [ { name: 'auth-admin', keyVaultUrl: '${kvUrl}${authAdminKvName}', identity: appIdentityId } ],
   empty(authUserKvName) ? [] : [ { name: 'auth-user', keyVaultUrl: '${kvUrl}${authUserKvName}', identity: appIdentityId } ])
-var authEnv = authEnabled ? [
+var authEnv = authEnabled ? concat([
   { name: 'AUTH_MODE', value: 'entra' }
   empty(authAdminKvName) ? { name: 'AUTH_ADMIN', value: authAdmin } : { name: 'AUTH_ADMIN', secretRef: 'auth-admin' }
   empty(authUserKvName) ? { name: 'AUTH_USER', value: authUser } : { name: 'AUTH_USER', secretRef: 'auth-user' }
-] : []
+], ssoEnv) : []
 
 // --- Azure Container Registry (Premium = jediný tier s private endpointy) ---------
 // https://learn.microsoft.com/azure/container-registry/container-registry-private-link
@@ -217,7 +239,7 @@ resource web 'Microsoft.App/containerApps@2024-03-01' = {
           identity: appIdentityId
         }
       ]
-      secrets: authEnabled ? concat([ authSecret ], roleSecrets) : []
+      secrets: authEnabled ? concat(ssoSecrets, roleSecrets) : []
     }
     template: {
       containers: [
@@ -233,31 +255,14 @@ resource web 'Microsoft.App/containerApps@2024-03-01' = {
   }
 }
 
-// --- Easy Auth: přihlášení přes Microsoft Entra ID ---------------------------------
-// https://learn.microsoft.com/azure/container-apps/authentication-entra
-resource webAuth 'Microsoft.App/containerApps/authConfigs@2024-03-01' = if (authEnabled) {
+// --- Easy Auth vypnutý: přihlášení dělá aplikace sama (MSAL, app/auth.py) -----------
+// Explicitně enabled: false, aby se vypnul i Easy Auth zapnutý dřívějším nasazením nebo ručně v portálu
+// (jinak by přesměrovával na /.auth/login a vyžadoval starý secret).
+resource webAuth 'Microsoft.App/containerApps/authConfigs@2024-03-01' = {
   parent: web
   name: 'current'
   properties: {
-    platform: { enabled: true }
-    globalValidation: {
-      unauthenticatedClientAction: 'RedirectToLoginPage'
-      redirectToProvider: 'azureactivedirectory'
-      excludedPaths: [ '/api/health' ]   // kontrola dostupnosti bez přihlášení
-    }
-    identityProviders: {
-      azureActiveDirectory: {
-        enabled: true
-        registration: {
-          clientId: entraClientId
-          clientSecretSettingName: authSecretName
-          openIdIssuer: '${environment().authentication.loginEndpoint}${tenant().tenantId}/v2.0'
-        }
-        validation: {
-          allowedAudiences: [ 'api://${entraClientId}' ]
-        }
-      }
-    }
+    platform: { enabled: false }
   }
 }
 

@@ -133,9 +133,41 @@ Režim určuje env `AUTH_MODE` (kód v `app/auth.py`):
 
 | `AUTH_MODE` | Přihlášení | Role |
 |---|---|---|
-| `entra` | Entra ID (Easy Auth před aplikací) | **Admin** / **Uživatel** podle claimů tokenu; bez role → 403 |
+| `entra` | Entra ID přímo v aplikaci (MSAL, `/auth/login`) | **Admin** / **Uživatel** podle claimů tokenu; bez role → 403 |
 | `basic` (výchozí, když je `APP_PASSWORD`) | společné jméno a heslo | všichni Admin |
 | `off` (výchozí bez `APP_PASSWORD`) | žádné (lokální vývoj) | všichni Admin |
+
+### Entra ID: konfigurace (MSAL)
+
+Přihlášení dělá aplikace sama knihovnou MSAL (OpenID Connect, authorization code flow s PKCE), Easy Auth je vypnutý.
+Nepřihlášený uživatel je přesměrován na `/auth/login` → login Microsoftu → `/auth/callback` → zpět na původní stránku.
+Bez vyskakovacích oken, jen přesměrování v rámci stránky. Po přihlášení si aplikace uloží do podepsané cookie
+`rag_session` (HttpOnly, Secure, SameSite=Lax) jen object ID, jméno a roli – žádné tokeny.
+
+| Env proměnná | Hodnota | V Container App |
+|---|---|---|
+| `AUTH_MODE` | `entra` | hodnota |
+| `SSO_CLIENT_ID` | Application (client) ID app registrace | odkaz na KV secret, např. `AgentNorma-rag-app-sso-app-id` |
+| `SSO_TENANT_ID` | Directory (tenant) ID | odkaz na KV secret, např. `AgentNorma-rag-app-sso-tenant-id` |
+| `SSO_CLIENT_SECRET` | client secret app registrace | odkaz na KV secret, např. `AgentNorma-rag-app-sso-secret` |
+| `AUTH_ADMIN`, `AUTH_USER` | role, viz níž | hodnota nebo odkaz na KV |
+| `SESSION_SECRET` | volitelné – klíč pro podpis cookie; bez něj se odvodí ze `SSO_CLIENT_SECRET` | odkaz na KV |
+| `SESSION_HOURS` | volitelné – platnost přihlášení, výchozí `8` | hodnota |
+| `SSO_REDIRECT_URI` | volitelné – výchozí `https://<adresa aplikace>/auth/callback` | hodnota |
+
+- **App registrace → Authentication → Web → Redirect URIs:** `https://<fqdn>/auth/callback` a `https://<fqdn>/auth/odhlaseno`
+  (návrat po odhlášení). ID tokens zaškrtávat netřeba (kód se mění za tokeny na serveru). `deploy.ps1` je doplní sám.
+- Odkaz na Key Vault v Container App: **Settings → Secrets → Add → Key Vault reference** (identita aplikace,
+  URL bez verze), pak u env proměnné **Source = Reference a secret**. Změna v KV se projeví po restartu revize.
+- Nový client secret = všichni se přihlásí znovu (cookie je podepsaná klíčem odvozeným ze secretu), pokud není nastavený `SESSION_SECRET`.
+- Kontejner musí mít odchozí přístup na `login.microsoftonline.com` (stejně jako dřív Easy Auth).
+- Vypršení přihlášení: stránky přesměrují na login, API vrátí 401 s hlavičkou `X-Login-Required` a `static/role.js` přesměruje.
+- Přes `deploy.ps1` (vše z Key Vaultu):
+  ```powershell
+  ./deploy.ps1 ... -EntraClientIdKvName AgentNorma-rag-app-sso-app-id -EntraTenantIdKvName AgentNorma-rag-app-sso-tenant-id -EntraClientSecretKvName AgentNorma-rag-app-sso-secret
+  ```
+  Secrety v jiném Key Vaultu než v tom z nasazení: `-SsoKeyVaultName <kv>` (identita aplikace na něm potřebuje
+  Key Vault Secrets User a musí být dostupný z VNET).
 
 ### Entra ID: Admin a Uživatel
 
@@ -147,14 +179,13 @@ Režim určuje env `AUTH_MODE` (kód v `app/auth.py`):
   synchronizovat, přeindexovat, nahrávat / mazat / upravovat sady scénářů, mazat běhy, resetovat index cvičiště.
 - Kontrolu dělá backend (endpointy s `dependencies=ADMIN` v `app/main.py`, jinak 403). Frontend
   (`static/role.js`) jen skrývá prvky s třídou `admin-only`.
-- Změna role se projeví po odhlášení (`/.auth/logout`) a novém přihlášení.
+- Změna role se projeví po odhlášení (`/auth/logout`) a novém přihlášení.
 - **Historie konverzací** (Cosmos DB, `app/history.py`) je klíčovaná object ID uživatele z tokenu
   (`userId = "entra:<oid>"`), takže přežije změnu UPN. Čitelné jméno je v poli `userName` (i v logu `FEEDBACK`).
   Hlavička `X-Client-Id` z prohlížeče se v režimu `entra` ignoruje (šla by podvrhnout); bez object ID se historie
   neuloží a `/api/conversations` vrátí 401. V režimech `basic` / `off` zůstává historie podle ID prohlížeče
   (`client:<X-Client-Id>`) – historie z nich se po přepnutí na `entra` nezobrazí.
-- Secret app registrace: `deploy.ps1 -EntraClientId <appId> -EntraClientSecretKvName <název secretu v KV>`
-  – Container App si ho čte z Key Vaultu managed identitou. `-AuthAdmin` / `-AuthUser` nastaví env proměnné výše.
+- `-AuthAdmin` / `-AuthUser` (nebo `-AuthAdminKvName` / `-AuthUserKvName`) v `deploy.ps1` nastaví env proměnné výše.
 
 ### Společné jméno a heslo (`basic`)
 
@@ -171,7 +202,7 @@ Volná je jen `/api/health`. Prohlížeč zobrazí vlastní přihlašovací okno
   ```
 - Pozor: nové nasazení infrastruktury přes `deploy.ps1` (Bicep) secret a env proměnné přepíše. Po něm je nastavte znovu
   (`az containerapp update --set-env-vars APP_USER=hackathon APP_PASSWORD=secretref:app-password`).
-- Je to jednoduchá ochrana pro hackathon. Pro produkci patří přihlášení přes Entra ID (Easy Auth, viz NAVOD.md 4.7).
+- Je to jednoduchá ochrana pro hackathon. Pro produkci patří přihlášení přes Entra ID (viz výše a NAVOD.md 4.7).
 
 ## Nasazení
 

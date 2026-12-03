@@ -21,7 +21,7 @@ infra/
     identity.bicep            # managed identity pro aplikaci
     monitoring.bicep          # Log Analytics + Application Insights
     ai.bicep                  # Azure OpenAI, AI Search, Storage, Key Vault (+ PE, RBAC, diagnostika, IP allowlist)
-    app.bicep                 # ACR Premium (+ PE), Container Apps Environment ve VNET, web, (API), Easy Auth
+    app.bicep                 # ACR Premium (+ PE), Container Apps Environment ve VNET, web, (API), env pro přihlášení
     cosmos.bicep              # Cosmos DB for NoSQL (serverless) – historie konverzací (+ PE)
 deploy-app.ps1                # build image na notebooku → push do ACR → update Container App
 rag.ps1                       # skripty aplikace (ask, ingest, eval…) z notebooku
@@ -36,7 +36,7 @@ Jump box ani Azure Bastion se nenasazují. Build image a skripty běží **z not
                           │  HTTPS
                           ▼
               ┌──────────────────────────┐
-              │  Entra ID přihlášení     │  (Easy Auth – před aplikací)
+              │  Entra ID přihlášení     │  (MSAL – přímo v aplikaci)
               └────────────┬─────────────┘
  ┌─────────────────────────┼──────── VNET 10.96.43.0/24 (Sweden Central) ────────────────┐
  │                         ▼                                                             │
@@ -164,7 +164,7 @@ Co skript dělá:
 2. sestaví IP allowlist služeb (`-AllowMyIp`, `-ServiceAllowedIpRanges`),
 3. vytvoří app registraci (ID tokeny, `api://<clientId>`, service principal, secret),
 4. spustí Bicep deployment (parametry předává přes dočasný soubor, ne v příkazové řádce),
-5. doplní do app registrace redirect URI `https://<web-fqdn>/.auth/login/aad/callback`,
+5. doplní do app registrace redirect URI `https://<web-fqdn>/auth/callback` a `https://<web-fqdn>/auth/odhlaseno`,
 6. vypíše adresy a další kroky.
 
 ---
@@ -269,9 +269,27 @@ Varianta pro produkci, kterou bude chtít landing zone: **internal environment**
 📖 https://learn.microsoft.com/azure/storage/blobs/authorize-access-azure-active-directory
 📖 https://learn.microsoft.com/azure/container-apps/managed-identity
 
-### 4.7 Přihlášení přes Entra ID (Easy Auth)
+### 4.7 Přihlášení přes Entra ID (MSAL v aplikaci)
 
-`Microsoft.App/containerApps/authConfigs` se zapne **před aplikací**. Nepřihlášený uživatel je přesměrován na login Microsoftu (`RedirectToLoginPage`). Aplikace dostane identitu uživatele v hlavičkách `X-MS-CLIENT-PRINCIPAL-*`.
+Přihlášení dělá **aplikace sama** knihovnou MSAL (OpenID Connect, authorization code flow s PKCE). Easy Auth
+Container Apps je vypnutý (Bicep ho nastaví na `enabled: false`). Nepřihlášený uživatel je přesměrován na
+`/auth/login` → login Microsoftu → `/auth/callback`; vše přesměrováním ve stejném okně, bez vyskakovacích oken.
+
+Konfigurace jsou env proměnné Container App, hodnoty jako odkazy na Key Vault (čte je managed identita aplikace):
+
+| Env | Key Vault secret (příklad) |
+|---|---|
+| `SSO_CLIENT_ID` | `AgentNorma-rag-app-sso-app-id` |
+| `SSO_TENANT_ID` | `AgentNorma-rag-app-sso-tenant-id` |
+| `SSO_CLIENT_SECRET` | `AgentNorma-rag-app-sso-secret` |
+| `AUTH_MODE` = `entra`, `AUTH_ADMIN`, `AUTH_USER` | hodnoty (nebo KV) |
+
+```powershell
+./deploy.ps1 ... -EntraClientIdKvName AgentNorma-rag-app-sso-app-id -EntraTenantIdKvName AgentNorma-rag-app-sso-tenant-id -EntraClientSecretKvName AgentNorma-rag-app-sso-secret
+```
+
+V app registraci musí být (platforma **Web**) redirect URI `https://<fqdn>/auth/callback` a `https://<fqdn>/auth/odhlaseno`
+(`deploy.ps1` je doplní, pokud na to máte oprávnění).
 
 Doporučení: omezit přístup jen na konkrétní lidi/skupinu:
 
@@ -280,13 +298,13 @@ az ad sp update --id <CLIENT_ID> --set appRoleAssignmentRequired=true
 # Entra ID → Enterprise applications → <app> → Users and groups → Add → skupina hackathonu
 ```
 
-Role v aplikaci (**Admin** vše, **Uživatel** bez změn indexu) se berou z claimů `roles` / `groups` tokenu,
-viz [rag-app/README.md – Přihlášení a role](rag-app/README.md#přihlášení-a-role). Env proměnné `AUTH_MODE=entra`,
-`AUTH_ADMIN`, `AUTH_USER` nastaví Bicep, když je vyplněné `entraClientId`. Client secret může být v Key Vaultu
-(`-EntraClientSecretKvName`). `/api/health` je z přihlášení vyjmutá (`excludedPaths`).
+Role v aplikaci (**Admin** vše, **Uživatel** bez změn indexu) se berou z claimů `roles` / `groups` ID tokenu,
+podrobnosti a všechny proměnné v [rag-app/README.md – Přihlášení a role](rag-app/README.md#přihlášení-a-role).
+`/api/health` je bez přihlášení.
 
-📖 https://learn.microsoft.com/azure/container-apps/authentication-entra
-📖 https://learn.microsoft.com/azure/container-apps/authentication
+📖 https://learn.microsoft.com/entra/msal/python/
+📖 https://learn.microsoft.com/entra/identity-platform/v2-oauth2-auth-code-flow
+📖 https://learn.microsoft.com/azure/container-apps/manage-secrets (odkazy na Key Vault)
 📖 https://learn.microsoft.com/entra/identity-platform/howto-restrict-your-app-to-a-set-of-users
 
 ### 4.8 Přístup pro vývojáře z notebooku (IP allowlist)
@@ -415,7 +433,7 @@ az consumption budget create --budget-name hackathon --amount 500 --time-grain M
 | Aplikace dostává 401/403 hned po nasazení | Propagace RBAC, počkejte 5–10 min. |
 | Container App nestáhne image (`UNAUTHORIZED`) | Chybí AcrPull pro `id-…-app`, nebo není správně `registries[].identity`. |
 | `deploy-app.ps1`: push do ACR selže (`denied` / `client with IP … is not allowed`) | Pravidlo ACR se ještě neprojevilo (skript opakuje ~4 min), chybí role AcrPush (skupina vývojářů), nebo ACR nemá „Selected networks“ – spusťte znovu `deploy.ps1`. Neběží-li Docker Desktop, skript skončí hned. |
-| Po přihlášení `AADSTS50011` (redirect URI) | V app registraci chybí `https://<fqdn>/.auth/login/aad/callback`. |
+| Po přihlášení `AADSTS50011` (redirect URI) | V app registraci (platforma Web) chybí `https://<fqdn>/auth/callback`. |
 | Deployment blokuje Policy | Viz kapitola 9 a výpis policy u Ondřeje. |
 | Soft-deleted Key Vault/OpenAI se stejným názvem | `az keyvault purge` / `az cognitiveservices account purge`, nebo změňte prefix. |
 

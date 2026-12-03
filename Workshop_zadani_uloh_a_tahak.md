@@ -163,7 +163,7 @@ Nejdřív vždy: přesná hláška + výstup `./rag.ps1 -ResourceGroup rg-lp-rag
 
 | Příznak | Příčina | Co udělat |
 | --- | --- | --- |
-| Po přihlášení `AADSTS50011` | v app registraci chybí redirect URI | doplnit `https://<fqdn>/.auth/login/aad/callback` |
+| Po přihlášení `AADSTS50011` | v app registraci chybí redirect URI | doplnit `https://<fqdn>/auth/callback` (platforma Web) |
 | Po přihlášení „nemáte přístup“ | uživatel není ve skupině v Entra ID | přidat do skupiny v Enterprise applications |
 | Upload: „nenašel se žádný text“ | sken bez textové vrstvy | textová verze dokumentu, nebo OCR (Document Intelligence) |
 | Upload: „větší než 20 MB“ nebo 502 / timeout | velký soubor, ingress má limit ~4 min | rozdělit soubor, nebo nahrát přes `./rag.ps1 -ResourceGroup rg-lp-rag ingest` |

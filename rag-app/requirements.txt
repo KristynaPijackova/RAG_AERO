@@ -8,3 +8,5 @@ pypdf>=5,<7
 python-docx>=1.1,<2
 tiktoken>=0.7,<1
 openpyxl>=3.1,<4
+msal>=1.31,<2
+itsdangerous>=2.2,<3

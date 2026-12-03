@@ -2,7 +2,7 @@
 Historie konverzací: Azure Cosmos DB for NoSQL (serverless), bez nastavení jen v paměti aplikace.
 
 Uživatel (userId = partition key, určuje main._history_user):
-  AUTH_MODE=entra  – "entra:<object ID>" přihlášeného uživatele z Easy Auth (stálé, nejde podvrhnout).
+  AUTH_MODE=entra  – "entra:<object ID>" přihlášeného uživatele z Entra ID (stálé, z podepsané cookie – nejde podvrhnout).
                      Čitelné jméno (UPN) je v poli userName – jen pro dohledání, klíčem není.
   basic / off      – "client:<náhodné ID prohlížeče>" (hlavička X-Client-Id z localStorage). Každý vidí jen svou
                      historii, ale není to zabezpečení proti útoku – ID jde podvrhnout.
