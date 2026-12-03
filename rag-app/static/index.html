@@ -131,6 +131,10 @@
   .acheck { margin-top: 12px; font-size: 13px; padding: 6px 12px; border-radius: 10px; background: var(--bubble); }
   .acheck.ok { color: var(--ok); } .acheck.problems { color: var(--warn); } .acheck.error, .acheck.pending { color: var(--muted); }
   .acheck summary { cursor: pointer; } .acheck ul { margin: 6px 0 4px 18px; padding: 0; }
+  .valid-warn { margin-top: 12px; font-size: 13px; padding: 6px 12px; border-radius: 10px; color: var(--warn);
+    border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); background: color-mix(in srgb, var(--warn) 8%, transparent); }
+  .valid-warn ul { margin: 4px 0 0 18px; padding: 0; }
+  .vbadge { display: inline-block; font-size: 12px; color: var(--warn); border: 1px solid currentColor; border-radius: 6px; padding: 0 6px; margin-left: 4px; }
   .acheck .orig { white-space: pre-wrap; border-left: 3px solid var(--muted); padding-left: 8px; margin-top: 6px; }
   details.debug { margin-top: 8px; font-size: 12px; color: var(--muted); }
   details.debug pre { white-space: pre-wrap; max-height: 360px; overflow: auto; background: var(--bubble); padding: 10px;
@@ -841,7 +845,9 @@ function sourcesHtml(meta) {
     const btn = source === scope ? "" :
       ` <button type="button" class="scope-btn" data-scope="${esc(source)}">🔎 Ptát se dál jen v tomto dokumentu</button>`;
     const view = ` <button type="button" class="view-btn" data-view-doc="${esc(source)}">📄 Otevřít dokument</button>`;
-    return `<div class="src-doc"><span class="letter">${letters.get(source)}</span><b>${esc(source)}</b> ` +
+    const v = cs.find(c => c.validity)?.validity;
+    const badge = v ? ` <span class="vbadge" title="${esc(v.label)}">⚠ ${v.state === "future" ? "zatím neúčinný" : "nahrazeno"}</span>` : "";
+    return `<div class="src-doc"><span class="letter">${letters.get(source)}</span><b>${esc(source)}</b>${badge} ` +
       `<small>· ${cs.length} ${cs.length === 1 ? "úryvek" : cs.length < 5 ? "úryvky" : "úryvků"} · str. ${pages}</small>${view}${btn}</div>` +
       cs.map(c => `<div class="src" id="src-${c.n}"><b>[${c.n}]</b> strana ${c.page}` +
         (c.score != null ? ` · skóre ${(+c.score).toFixed(3)}` : "") +
@@ -859,6 +865,17 @@ function sourcesHtml(meta) {
     html += `<details class="debug"><summary>Debug: filtr ${esc(meta.debug.filter || "žádný")}, ${meta.debug.hits.length} úryvků, ${meta.debug.messages.length} zpráv</summary><pre>${esc(prompt)}</pre></details>`;
   }
   return html;
+}
+
+// Odpověď cituje nahrazený nebo zatím neúčinný předpis → varování pod odpovědí (stav z app/validity.py)
+function validityHtml(answer, citations) {
+  const nums = new Set(cited(answer || ""));
+  const docs = new Map();
+  for (const c of citations || []) if (c.validity && nums.has(c.n)) docs.set(c.source, c.validity);
+  if (!docs.size) return "";
+  const items = [...docs].map(([source, v]) => `<li><b>${esc(source)}</b>: ${esc(v.label)}` +
+    (v.by ? ` · <button type="button" class="view-btn" data-view="${esc(v.by)}">📄 Otevřít platný předpis</button>` : "") + "</li>").join("");
+  return `<div class="valid-warn">⚠ Odpověď vychází i z předpisu, který neplatí:<ul>${items}</ul></div>`;
 }
 
 function checkHtml(meta) {
@@ -892,7 +909,7 @@ async function askStream(question, pending) {
   if (!r.ok) { const b = await r.json().catch(() => ({})); throw new Error(b.detail || ("HTTP " + r.status)); }
   const reader = r.body.getReader(); const dec = new TextDecoder();
   let buf = "", text = "", meta = { citations: [], mode: "" };
-  const draw = () => { pending.innerHTML = render(text || "…", meta.citations) + checkHtml({ ...meta, pending: true }) + queryHtml(meta.query) + sourcesHtml(meta); $("messages").scrollTop = $("messages").scrollHeight; };
+  const draw = () => { pending.innerHTML = render(text || "…", meta.citations) + validityHtml(text, meta.citations) + checkHtml({ ...meta, pending: true }) + queryHtml(meta.query) + sourcesHtml(meta); $("messages").scrollTop = $("messages").scrollHeight; };
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
@@ -927,7 +944,7 @@ $("form").addEventListener("submit", async (e) => {
     const res = $("stream").checked
       ? await askStream(question, pending)
       : await api("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: chatBody(question) });
-    pending.innerHTML = render(res.answer, res.citations) + checkHtml(res) + queryHtml(res.query) + sourcesHtml(res) + feedbackHtml();
+    pending.innerHTML = render(res.answer, res.citations) + validityHtml(res.answer, res.citations) + checkHtml(res) + queryHtml(res.query) + sourcesHtml(res) + feedbackHtml();
     pending.dataset.question = question; pending.dataset.answer = res.answer; pending.dataset.mode = res.mode;
     pending._cites = res.citations || [];
     if (res.conversation) { pending.dataset.turn = res.conversation.turn; loadHistory(); }
@@ -965,7 +982,7 @@ async function openConversation(id) {
     convId = id; history.length = 0; setScope(null); $("thread").innerHTML = "";
     for (const t of c.turns) {
       addMessage("user", render(t.question));
-      const m = addMessage("bot", render(t.answer, t.citations) + checkHtml({ check: t.check }) + queryHtml(t.query) +
+      const m = addMessage("bot", render(t.answer, t.citations) + validityHtml(t.answer, t.citations) + checkHtml({ check: t.check }) + queryHtml(t.query) +
         sourcesHtml({ citations: t.citations || [], mode: t.mode || "" }) + feedbackHtml());
       Object.assign(m.dataset, { question: t.question, answer: t.answer, mode: t.mode || "", turn: t.turn, conv: id });
       m._cites = t.citations || [];

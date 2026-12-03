@@ -136,7 +136,7 @@ def backend() -> str:
 # =============================================================================
 
 def _citation(c: dict) -> dict:
-    keep = {k: c.get(k) for k in ("n", "source", "page", "doc_type", "snippet", "score", "llm_score")}
+    keep = {k: c.get(k) for k in ("n", "source", "page", "doc_type", "snippet", "score", "llm_score", "validity")}
     keep["text"] = (c.get("text") or "")[:MAX_TEXT]
     return keep
 

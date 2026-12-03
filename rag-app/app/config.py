@@ -187,6 +187,15 @@ if DOC_SCAN not in DOC_SCAN_MODES:
 # 📖 https://learn.microsoft.com/azure/ai-foundry/concepts/evaluation-evaluators/rag-evaluators#groundedness
 ANSWER_CHECK_MODES = ("off", "flag", "fix")
 ANSWER_CHECK = os.getenv("RAG_ANSWER_CHECK", "off")
+# Nahrazené a zatím neúčinné předpisy (app/validity.py – z karet dokumentů: „nahrazuje“, řada revizí, účinnost od)
+#   warn – úryvky zůstanou, model i uživatel uvidí „⚠ NAHRAZENO předpisem …“ (výchozí)
+#   hide – nahrazené předpisy se nevyhledávají (kromě „Ptát se jen v tomto dokumentu“); zatím neúčinné se označí
+#   off  – bez kontroly platnosti
+SUPERSEDED_MODES = ("warn", "hide", "off")
+SUPERSEDED = os.getenv("RAG_SUPERSEDED", "warn")
+if SUPERSEDED not in SUPERSEDED_MODES:
+    raise ValueError(f"RAG_SUPERSEDED musí být jedno z {SUPERSEDED_MODES}, ne {SUPERSEDED!r}")
+VALIDITY_TTL = _int("RAG_VALIDITY_TTL", 300)       # jak dlouho (s) držet spočítanou platnost v paměti
 # Historie konverzací (app/history.py): Cosmos DB, když je nastavený endpoint, jinak jen v paměti aplikace
 COSMOS_ENDPOINT = os.getenv("AZURE_COSMOS_ENDPOINT", "").strip()
 COSMOS_DATABASE = os.getenv("AZURE_COSMOS_DATABASE", "rag")
@@ -236,6 +245,7 @@ def as_dict() -> dict:
         "neighbors": NEIGHBORS, "neighbors_top": NEIGHBORS_TOP,
         "llm_rerank": LLM_RERANK, "llm_rerank_candidates": LLM_RERANK_CANDIDATES, "llm_rerank_min": LLM_RERANK_MIN,
         "answer_check": ANSWER_CHECK, "answer_check_modes": list(ANSWER_CHECK_MODES),
+        "superseded": SUPERSEDED, "superseded_modes": list(SUPERSEDED_MODES),
         "doc_scan": DOC_SCAN, "doc_scan_batch_tokens": DOC_SCAN_BATCH_TOKENS,
         "doc_scan_max_calls": DOC_SCAN_MAX_CALLS, "doc_scan_min_score": DOC_SCAN_MIN_SCORE,
         "depth": DEPTH, "depth_modes": list(DEPTH_MODES),

@@ -16,11 +16,14 @@ import hashlib
 import json
 import logging
 import re
+import threading
+import time
 from typing import Iterator
 
 from . import azure_clients as az
 from . import config as cfg
 from . import doc_meta
+from . import validity
 from .chunkers import embedding_text, enrich, find_references, heading_matches
 from .chunking import Chunk, Document, extract, make_chunks
 from .sync import version_value
@@ -71,6 +74,7 @@ def _ensure_schema_once() -> None:
 
 def delete_source(source: str) -> int:
     """Smaže všechny úseky daného dokumentu z indexu."""
+    invalidate_validity()
     if not az.index_exists():
         return 0
     ids: list[str] = []
@@ -87,6 +91,7 @@ def delete_source(source: str) -> int:
 
 
 def index_chunks(doc: Document, chunks: list[Chunk], version: str | None = None) -> None:
+    invalidate_validity()
     """Embeddingy + zápis úseků do indexu.
     Embeduje se `kontext + text` (viz chunkers.enrich), do pole `content` jde jen text úseku."""
     vectors = az.embed([embedding_text(c) for c in chunks])
@@ -180,7 +185,60 @@ def list_documents(with_meta: bool = True) -> list[dict]:
         for card in _cards():
             if card["name"] in docs:
                 docs[card["name"]].update({k: v for k, v in card.items() if k not in ("name", "score")})
+        status = validity.compute(list(docs.values()))
+        for name, st in status.items():
+            docs[name]["validity"] = {**st, "label": validity.label(st)}
     return sorted(docs.values(), key=lambda d: d["name"].lower())
+
+
+# =============================================================================
+# Platnost předpisů (app/validity.py)
+# =============================================================================
+
+_validity: dict = {"at": 0.0, "map": {}}
+_validity_lock = threading.Lock()
+
+
+def invalidate_validity() -> None:
+    """Po změně dokumentů nebo karty se platnost spočítá znovu při dalším dotazu."""
+    _validity["at"] = 0.0
+
+
+def validity_map() -> dict[str, dict]:
+    """{název: stav platnosti} pro nahrazené a zatím neúčinné předpisy. Drží se RAG_VALIDITY_TTL sekund
+    (1 dotaz na karty do indexu); při chybě se vrátí poslední známý stav."""
+    if cfg.SUPERSEDED == "off":
+        return {}
+    with _validity_lock:
+        if time.time() - _validity["at"] > cfg.VALIDITY_TTL:
+            try:
+                _ensure_schema_once()
+                _validity["map"] = validity.compute(_cards())
+            except Exception as e:                    # bez karet / bez indexu → nic neoznačovat
+                log.warning("Platnost předpisů se nepodařilo spočítat: %s", e)
+            _validity["at"] = time.time()
+        return _validity["map"]
+
+
+def validity_filter(filter: str | None, source: str | None = None) -> str | None:
+    """RAG_SUPERSEDED=hide: k filtru přidá vyřazení nahrazených předpisů. Ne při dotazu na jeden dokument
+    – kdo se výslovně ptá na starou verzi, má ji dostat (s varováním)."""
+    if cfg.SUPERSEDED != "hide" or source or (filter or "").startswith("source eq"):
+        return filter
+    old = [n for n, st in validity_map().items() if st["state"] == "superseded" and "|" not in n]
+    if not old:
+        return filter
+    hide = f"not search.in(source, '{'|'.join(_quote(n) for n in old)}', '|')"
+    return f"{hide} and ({filter})" if filter else hide
+
+
+def mark_validity(hits: list[dict]) -> list[dict]:
+    """Doplní k úryvkům `@validity` (nahrazený / zatím neúčinný předpis)."""
+    status = validity_map()
+    for h in hits:
+        if h.get("source") in status:
+            h["@validity"] = status[h["source"]]
+    return hits
 
 
 def _card_to_doc(h: dict) -> dict:
@@ -971,7 +1029,8 @@ def context_block(hits: list[dict]) -> str:
         seen.add(key)
         code = f", předpis {h['doc_code']}" if h.get("doc_code") else ""
         where = "karta dokumentu" if h.get("is_card") else f"strana {h['page']}"
-        blocks.append(f"[{i}] (zdroj: {h['source']}{code}, {where})\n{text}")
+        warn = f" – ⚠ {validity.label(h['@validity'])}" if h.get("@validity") else ""
+        blocks.append(f"[{i}] (zdroj: {h['source']}{code}, {where}{warn})\n{text}")
     return "\n\n".join(blocks) or "(žádné relevantní úryvky nebyly nalezeny)"
 
 
@@ -993,7 +1052,8 @@ def citations(hits: list[dict], snippet_chars: int = 400) -> list[dict]:
          "text": h["content"],          # celý úsek – náhled dokumentu podle něj zvýrazní místo v originálu
          "score": h.get("@search.rerankerScore") or h.get("@search.score"), "llm_score": h.get("@llm_score"),
          "extract": h.get("@extract"),          # výtah z průchodu celým dokumentem (doc_scan)
-         "explore": h.get("@explore")}          # proč byl úsek dohledán (explore: useknutý text, jiná část dokumentu)
+         "explore": h.get("@explore"),          # proč byl úsek dohledán (explore: useknutý text, jiná část dokumentu)
+         "validity": ({**h["@validity"], "label": validity.label(h["@validity"])} if h.get("@validity") else None)}
         for i, h in enumerate(hits, 1)
     ]
 
@@ -1030,6 +1090,7 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
     # WORKSHOP: porovnejte rewrite=off/llm/multi na navazujících otázkách (eval nebo frontend)
     expand = cfg.EXPAND_REFS if expand_refs is None else expand_refs
     neighbors = cfg.NEIGHBORS if neighbors is None else neighbors
+    filter = validity_filter(filter, source)
     rewrite = rewrite or cfg.QUERY_REWRITE
     if rewrite not in cfg.QUERY_REWRITE_MODES:
         raise ValueError(f"Neznámý režim přeformulování: {rewrite}")
@@ -1223,6 +1284,7 @@ def answer(question: str, history: list[dict] | None = None, *, mode: str | None
         vector_weight=vector_weight, min_reranker_score=min_reranker_score, expand_refs=expand_refs,
         neighbors=neighbors, llm_rerank_on=llm_rerank_on, info=info, source=source, doc_scan_mode=doc_scan,
         explore_mode=explore)
+    mark_validity(hits)
     messages = build_messages(question, hits, history)
     result = {"answer": az.chat(messages, cfg.MAX_COMPLETION_TOKENS), "mode": used_mode,
               "citations": citations(hits), "query": info}
@@ -1262,6 +1324,7 @@ def answer_stream(question: str, history: list[dict] | None = None, *, mode: str
         vector_weight=vector_weight, min_reranker_score=min_reranker_score, expand_refs=expand_refs,
         neighbors=neighbors, llm_rerank_on=llm_rerank_on, info=info, source=source, doc_scan_mode=doc_scan,
         explore_mode=explore)
+    mark_validity(hits)
     messages = build_messages(question, hits, history)
     meta = {"type": "meta", "mode": used_mode, "citations": citations(hits), "answer_check": check_mode, "query": info}
     if debug:
