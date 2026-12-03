@@ -52,6 +52,7 @@
   .note { font-size: 13.5px; color: var(--muted); }
   .note.err { color: var(--error); }
   pre { margin: 0; background: var(--code); border: 1px solid var(--line); border-radius: 10px; padding: 12px; overflow: auto; max-height: 420px; font: 12.5px/1.5 ui-monospace, Consolas, monospace; white-space: pre; }
+  pre.vec { white-space: pre-wrap; word-break: break-all; max-height: 260px; }
   details summary { cursor: pointer; font-size: 13.5px; color: var(--blue); font-weight: 700; }
   details[open] summary { margin-bottom: 8px; }
   .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
@@ -166,7 +167,12 @@ async function loadSchema() {
     const two = el("div", "two");
     const v = el("div", "box"); v.append(el("h3", null, "Vektorové hledání"));
     (s.vector.algorithms || []).forEach(a => v.append(el("p", "mono", a.name + ": " + a.kind + " " + JSON.stringify(a.hnswParameters || a.exhaustiveKnnParameters || {}))));
-    v.append(el("p", "note", "Vektory se ve výsledcích nevracejí (pole není retrievable), proto je v záznamech níže neuvidíte."));
+    if (s.vectors_stored === false) {
+      v.append(el("p", "note err", "Vektory se v tomto indexu neukládají (contentVector je stored=false podle starého schématu). "
+        + "Vektorové hledání funguje, ale vektor u záznamů neuvidíte. Opraví to " + (s.vectors_fix || "přeindexování") + "."));
+    } else if (s.vectors_stored) {
+      v.append(el("p", "note", "Vektor každého úseku se ukládá a vrací – u záznamů níže ho najdete pod „Vektor contentVector“."));
+    }
     const sm = el("div", "box"); sm.append(el("h3", null, "Semantic ranker"));
     (s.semantic || []).forEach(c => {
       const pf = c.prioritizedFields || {};
@@ -210,7 +216,16 @@ async function loadDocs(resetFilters) {
       box.append(meta);
       if (d.title) box.append(el("div", "title", d.title));
       box.append(el("div", "content", d.content || ""));
-      const det = document.createElement("details"); det.append(el("summary", null, "Záznam jako JSON"), el("pre", null, JSON.stringify(d, null, 2)));
+      const vec = Array.isArray(d.contentVector) ? d.contentVector : null;
+      if (vec) {
+        const vd = document.createElement("details");
+        vd.append(el("summary", null, "Vektor contentVector (" + vec.length + " dimenzí)"),
+                  el("pre", "vec", "[" + vec.map(x => +x.toFixed(6)).join(", ") + "]"));
+        box.append(vd);
+      }
+      // V JSON pohledu vektor jen zkráceně – 3 072 čísel po řádku by stránku zahltilo
+      const json = JSON.stringify(d, (k, v) => k === "contentVector" && Array.isArray(v) ? "[" + v.length + " čísel – viz Vektor výše]" : v, 2);
+      const det = document.createElement("details"); det.append(el("summary", null, "Záznam jako JSON"), el("pre", null, json));
       box.append(det); docs.append(box);
     });
     $("pageInfo").textContent = total ? (skip + 1) + "–" + Math.min(skip + PAGE, total) + " z " + total : "";

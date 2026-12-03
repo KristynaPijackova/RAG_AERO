@@ -7,6 +7,7 @@ import base64
 import json
 import logging
 import os
+import re
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -83,7 +84,7 @@ class ChatRequest(BaseModel):
     doc_type: str | None = None
     debug: bool = False
     # Pokročilé ladění vyhledávání (viz rag.search a docs/TECHNICKY_PRUVODCE.md)
-    rewrite: Literal["off", "llm", "multi"] | None = None
+    rewrite: Literal["auto", "off", "llm", "multi"] | None = None
     vector_weight: float | None = Field(default=None, gt=0, le=10)
     min_reranker_score: float | None = Field(default=None, ge=0, le=4)
     expand_refs: bool | None = None        # dohledat články/§, na které nalezený úsek odkazuje
@@ -215,6 +216,17 @@ async def upload(files: list[UploadFile] = File(...), doc_type: str | None = For
     return results
 
 
+@app.post("/api/sync")
+def sync_storage(dry_run: bool = Query(False)):
+    """Srovná index s Blob Storage (nové, změněné a smazané soubory). dry_run=true jen ukáže, co by se stalo."""
+    from . import sync
+    try:
+        return sync.sync(dry_run=dry_run)
+    except Exception as e:
+        log.exception("sync")
+        raise HTTPException(502, str(e))
+
+
 @app.post("/api/reindex")
 def reindex(req: ReindexRequest):
     """Smaže index a znovu zaindexuje všechny dokumenty z úložiště se zadaným chunkingem."""
@@ -311,7 +323,7 @@ def chat_stream(req: ChatRequest, request: Request):
             for event in rag.answer_stream(req.question.strip(), req.history, **_chat_params(req)):
                 t = event.get("type")
                 if t == "meta":
-                    acc.update(citations=event.get("citations", []), mode=event.get("mode", ""))
+                    acc.update(citations=event.get("citations", []), mode=event.get("mode", ""), query=event.get("query"))
                 elif t == "delta":
                     acc["answer"] += event.get("text", "")
                 elif t == "replace":
@@ -416,6 +428,191 @@ def trenink_reset():
 
 
 # --- Porovnání chunkingu (/chunking) – nic nezapisuje ---------------------------------
+
+# --- Evaluace podle testovacích scénářů (/evaluace, app/evaluation.py) ----------------
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+SET_ID = r"^[a-z0-9-]{1,60}$"
+RUN_ID = r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$"
+
+
+class EvalRunRequest(BaseModel):
+    set: str = Field(pattern=SET_ID)
+    label: str = Field(default="", max_length=120)
+    judge: bool = True                                   # False = jen vyhledávání (bez hodnoticího modelu, zdarma)
+    limit: int | None = Field(default=None, ge=1, le=1000)
+    mode: Literal["keyword", "vector", "hybrid", "hybrid_semantic"] | None = None
+    top_k: int | None = Field(default=None, ge=1, le=50)
+    rewrite: Literal["auto", "off", "llm", "multi"] | None = None
+    expand_refs: bool | None = None
+    neighbors: int | None = Field(default=None, ge=0, le=3)
+    llm_rerank: bool | None = None
+    answer_check: Literal["off", "flag", "fix"] | None = None
+
+
+class EvalItemsRequest(BaseModel):
+    items: list[str] = Field(max_length=20)
+
+
+def _eval_call(fn, *args, **kwargs):
+    from . import evaluation
+    try:
+        return fn(evaluation, *args, **kwargs)
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    except Exception as e:
+        log.exception("evaluace")
+        raise HTTPException(502, str(e))
+
+
+@app.get("/evaluace")
+def evaluation_page():
+    return FileResponse(STATIC / "evaluace.html")
+
+
+@app.get("/api/eval/template.xlsx")
+def eval_template():
+    from . import evaluation
+    return Response(evaluation.template_xlsx(), media_type=XLSX,
+                    headers={"Content-Disposition": "attachment; filename=sablona_testovacich_scenaru.xlsx"})
+
+
+@app.get("/api/eval/sets")
+def eval_sets():
+    return _eval_call(lambda ev: {"sets": ev.list_sets(), "judge_model": ev.az.JUDGE_DEPLOYMENT or ev.az.CHAT_DEPLOYMENT,
+                                  "runner": "job" if cfg.EVAL_JOB_ID else "thread"})
+
+
+@app.post("/api/eval/sets")
+async def eval_upload(file: UploadFile = File(...)):
+    data = await file.read()
+    if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
+        raise HTTPException(413, f"Soubor je větší než {MAX_UPLOAD_MB} MB")
+    if not (file.filename or "").lower().endswith((".xlsx", ".xlsm", ".csv")):
+        raise HTTPException(422, "Nahrajte sadu jako .xlsx nebo .csv")
+    r = _eval_call(lambda ev: ev.save_set(file.filename, data))
+    if not r["ok"]:
+        raise HTTPException(422, "; ".join(r["errors"]))
+    return {"set": r["set"], "warnings": r["warnings"], "count": len(r["scenarios"])}
+
+
+@app.get("/api/eval/sets/{sid}")
+def eval_set(sid: str):
+    def get(ev):
+        if not re.match(SET_ID, sid):
+            raise HTTPException(422, "Neplatné id sady")
+        meta = ev.open_set(sid)
+        if not meta:
+            raise HTTPException(404, "Sada nenalezena")
+        meta["missing_documents"] = ev.missing_documents(meta["scenarios"], ev.indexed_sources())
+        meta["types"] = ev.TYPES
+        return meta
+    return _eval_call(get)
+
+
+@app.delete("/api/eval/sets/{sid}")
+def eval_set_delete(sid: str):
+    if not _eval_call(lambda ev: ev.delete_set(sid)):
+        raise HTTPException(404, "Sada nenalezena")
+    return {"deleted": sid}
+
+
+@app.post("/api/eval/sets/{sid}/decompose")
+def eval_decompose(sid: str, force: bool = Query(False)):
+    """Rozloží osnovu otázek na body hodnoticím modelem (jen chybějící, s force=true všechny)."""
+    def run(ev):
+        meta = ev.open_set(sid)
+        if not meta:
+            raise HTTPException(404, "Sada nenalezena")
+        n = ev.ensure_items(meta["scenarios"], force=force)
+        ev.save_set_meta(meta)
+        return {"decomposed": n, "scenarios": meta["scenarios"]}
+    return _eval_call(run)
+
+
+@app.put("/api/eval/sets/{sid}/items/{qid}")
+def eval_items(sid: str, qid: str, req: EvalItemsRequest):
+    """Ruční úprava bodů osnovy jedné otázky."""
+    def run(ev):
+        meta = ev.open_set(sid)
+        s = next((x for x in (meta or {}).get("scenarios", []) if x["id"] == qid), None)
+        if not s:
+            raise HTTPException(404, "Otázka nenalezena")
+        s["items"] = [i.strip()[:300] for i in req.items if i.strip()]
+        s["items_source"] = "ručně"
+        ev.save_set_meta(meta)
+        return s
+    return _eval_call(run)
+
+
+@app.post("/api/eval/runs")
+def eval_run(req: EvalRunRequest):
+    params = {"mode": req.mode, "top_k": req.top_k, "rewrite": req.rewrite, "expand_refs": req.expand_refs,
+              "neighbors": req.neighbors, "llm_rerank_on": req.llm_rerank, "answer_check": req.answer_check}
+
+    def run(ev):
+        r = ev.create_run(req.set, params, req.label, req.judge, req.limit)
+        r["runner"] = ev.start_run(r["id"])
+        return r
+    return _eval_call(run)
+
+
+@app.get("/api/eval/runs")
+def eval_runs():
+    return _eval_call(lambda ev: {"runs": ev.list_runs()})
+
+
+@app.get("/api/eval/runs/{rid}")
+def eval_run_detail(rid: str):
+    def get(ev):
+        if not re.match(RUN_ID, rid):
+            raise HTTPException(422, "Neplatné id běhu")
+        run = ev.load_run(rid)
+        if not run:
+            raise HTTPException(404, "Běh nenalezen")
+        rows = ev.load_rows(rid)
+        if not run.get("summary") and rows:
+            run["summary"] = ev.summarize(rows)          # průběžný souhrn během běhu
+        return {"run": run, "rows": rows, "types": ev.TYPES}
+    return _eval_call(get)
+
+
+@app.post("/api/eval/runs/{rid}/resume")
+def eval_resume(rid: str):
+    """Dokončí přerušený běh (hotové otázky přeskočí)."""
+    def run(ev):
+        r = ev.load_run(rid)
+        if not r:
+            raise HTTPException(404, "Běh nenalezen")
+        if r["status"] == "běží":
+            raise HTTPException(409, "Běh pořád běží")
+        r["status"] = "čeká"
+        ev.store().put(f"behy/{rid}/beh.json", ev._jdump(r))
+        return {"id": rid, "runner": ev.start_run(rid)}
+    return _eval_call(run)
+
+
+@app.get("/api/eval/runs/{rid}/xlsx")
+def eval_run_xlsx(rid: str):
+    def get(ev):
+        data = ev.store().get(f"behy/{rid}/vysledky.xlsx")
+        if data is None:
+            run = ev.load_run(rid)
+            if not run:
+                raise HTTPException(404, "Běh nenalezen")
+            data = ev.to_xlsx(run, ev.load_rows(rid))     # běh ještě neskončil → export toho, co je hotové
+        return data
+    return Response(_eval_call(get), media_type=XLSX,
+                    headers={"Content-Disposition": f"attachment; filename=evaluace_{rid}.xlsx"})
+
+
+@app.delete("/api/eval/runs/{rid}")
+def eval_run_delete(rid: str):
+    _eval_call(lambda ev: ev.delete_run(rid))
+    return {"deleted": rid}
+
 
 @app.get("/dokumenty")
 def documents_page():

@@ -122,8 +122,8 @@ stránka v [static/chunking.html](static/chunking.html). API: `GET /api/chunking
 
 Jen pro čtení: schéma indexu (pole a atributy, analyzér, vektorové a sémantické nastavení), počet záznamů
 a velikost a prohlížeč uložených úseků s filtry podle dokumentu, typu a textu, včetně surového JSON.
-Povolené jsou jen indexy této aplikace (`docs` a `trenink-knihy`). Vektory se nezobrazují, protože
-v indexu nejsou `retrievable`. Logika je v [app/nahled.py](app/nahled.py), stránka v [static/nahled.html](static/nahled.html).
+Povolené jsou jen indexy této aplikace (`docs` a `trenink-knihy`). U každého úseku jde rozbalit i vektor
+`contentVector` (pole je `stored` + `retrievable`; index vytvořený před touto změnou ho nevrací, je potřeba ho smazat a naplnit znovu). Logika je v [app/nahled.py](app/nahled.py), stránka v [static/nahled.html](static/nahled.html).
 
 API: `GET /api/nahled/indexes`, `GET /api/nahled/{index}/schema`, `GET /api/nahled/{index}/documents`.
 

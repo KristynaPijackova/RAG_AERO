@@ -87,8 +87,16 @@ VECTOR_WEIGHT = _float("RAG_VECTOR_WEIGHT", 1.0)
 # 📖 https://learn.microsoft.com/azure/search/semantic-search-overview#how-results-are-scored
 MIN_RERANKER_SCORE = _float("RAG_MIN_RERANKER_SCORE", 0.0)
 # Přeformulování dotazu: off | llm (samostatná otázka z konverzace) | multi (víc variant + RRF)
-QUERY_REWRITE_MODES = ("off", "llm", "multi")
-QUERY_REWRITE = os.getenv("RAG_QUERY_REWRITE", "off")
+# Navazující otázky v konverzaci (app/rag.py: interpret_question):
+#   auto  – malý model (AZURE_OPENAI_REWRITE_DEPLOYMENT, jinak hodnoticí) rozhodne, jestli otázka navazuje;
+#           jen pak ji přepíše na samostatný dotaz. Bez historie se model nevolá. (výchozí)
+#   off   – bez modelu: předchozí otázka se přidá jen u zjevně navazujících otázek (krátké, „A …“, zájmena)
+#   llm   – model otázku přepíše vždy (i nové téma)
+#   multi – víc formulací + RRF
+QUERY_REWRITE_MODES = ("auto", "off", "llm", "multi")
+QUERY_REWRITE = os.getenv("RAG_QUERY_REWRITE", "auto")
+# U navazující otázky přimíchat úryvky z předpisů, které citovala předchozí odpověď
+FOLLOWUP_PREV_SOURCES = _bool("RAG_FOLLOWUP_PREV_SOURCES", True)
 MULTI_QUERY_COUNT = _int("RAG_MULTI_QUERY_COUNT", 3)
 RRF_K = _int("RAG_RRF_K", 60)                       # konstanta RRF (jako v AI Search)
 # Sledování odkazů: když nalezený úsek odkazuje na jinou část téže směrnice („podle § 6“, „viz článek 8“),
@@ -118,6 +126,14 @@ ANSWER_CHECK = os.getenv("RAG_ANSWER_CHECK", "off")
 COSMOS_ENDPOINT = os.getenv("AZURE_COSMOS_ENDPOINT", "").strip()
 COSMOS_DATABASE = os.getenv("AZURE_COSMOS_DATABASE", "rag")
 COSMOS_CONTAINER = os.getenv("AZURE_COSMOS_CONTAINER", "conversations")
+
+# Evaluace podle testovacích scénářů (app/evaluation.py, stránka /evaluace)
+EVAL_CONTAINER = os.getenv("RAG_EVAL_CONTAINER", "evaluace")          # sady (XLSX) a výsledky běhů v Blob Storage
+EVAL_JOB_ID = os.getenv("RAG_EVAL_JOB_ID", "").strip()               # Container Apps Job; prázdné = běh ve vlákně aplikace
+EVAL_PASS_COVERAGE = _float("RAG_EVAL_PASS_COVERAGE", 0.8)          # „správně“: pokrytí osnovy aspoň…
+EVAL_PARTIAL_COVERAGE = _float("RAG_EVAL_PARTIAL_COVERAGE", 0.5)    # „částečně“: pokrytí aspoň…
+EVAL_MIN_GROUNDED = _int("RAG_EVAL_MIN_GROUNDED", 4)                # „správně“: podloženost aspoň (1–5)
+EVAL_CONTEXT_CHARS = _int("RAG_EVAL_CONTEXT_CHARS", 30000)          # kolik úryvků dostane hodnoticí model
 if ANSWER_CHECK not in ANSWER_CHECK_MODES:
     raise ValueError(f"RAG_ANSWER_CHECK musí být jedno z {ANSWER_CHECK_MODES}, ne {ANSWER_CHECK!r}")
 # Strategie parent_child: posílat modelu celou nadřazenou sekci místo malého úseku

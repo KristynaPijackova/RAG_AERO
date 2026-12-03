@@ -62,6 +62,16 @@
   .act.del:hover { color: var(--error); border-color: var(--error); }
   .tbl { overflow-x: auto; }
   .empty { color: var(--muted); text-align: center; padding: 24px; }
+  .sync { display: flex; flex-direction: column; gap: 10px; }
+  .sync .btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .btn { border: 1px solid var(--border); background: var(--panel); border-radius: 999px; padding: 6px 14px; cursor: pointer; font-size: 14px; }
+  .btn:hover { background: var(--hover); }
+  .btn.primary { background: var(--btn); color: var(--btn-text); border-color: var(--btn); font-weight: 600; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .plan { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+  .plan div { background: var(--bubble); border-radius: 10px; padding: 8px 12px; font-size: 13px; }
+  .plan b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+  .plan small { display: block; color: var(--muted); overflow-wrap: anywhere; }
   @media (max-width: 640px) {
     .acts { justify-content: flex-start; }
   }
@@ -71,6 +81,7 @@
 <header class="top">
   <div class="logo" aria-hidden="true">LP</div>
   <h1>Dokumenty</h1>
+  <a class="back" href="/evaluace">Evaluace</a>
   <a class="back" href="/">← Zpět do chatu</a>
 </header>
 
@@ -102,6 +113,19 @@
         jde na stránce <a href="/chunking">Porovnat chunking</a>.</p>
     </details>
     <ul class="queue" id="queue"></ul>
+  </section>
+
+  <section class="card sync" aria-labelledby="hSync">
+    <h2 id="hSync">Synchronizace s úložištěm</h2>
+    <p class="hint">Soubory nahrané přes tuto stránku jsou v indexu hned. Když se do Blob Storage dostane soubor
+      jinou cestou (portál, Storage Explorer, jiný systém), nebo se tam změní či smaže, synchronizace index srovná:
+      nové a změněné zaindexuje, smazané odstraní. Běží i automaticky podle plánu (Container Apps Job).</p>
+    <div class="btns">
+      <button type="button" class="btn" id="syncPlan">Zkontrolovat změny</button>
+      <button type="button" class="btn primary" id="syncRun">Synchronizovat</button>
+      <span class="hint" id="syncStatus" role="status"></span>
+    </div>
+    <div class="plan" id="syncResult" hidden></div>
   </section>
 
   <section class="card" aria-labelledby="hDocs">
@@ -221,6 +245,31 @@ $("docs").addEventListener("click", async e => {
   await api("/api/documents/" + encodeURIComponent(name), { method: "DELETE" }).catch(err => alert(err.message));
   loadDocs();
 });
+
+// --- Synchronizace s Blob Storage (/api/sync) ---
+function drawSync(r) {
+  const box = (n, label, list) => `<div><b>${list ? list.length : n}</b>${label}` +
+    (list && list.length ? `<small>${list.slice(0, 6).map(esc).join(", ")}${list.length > 6 ? " …" : ""}</small>` : "") + `</div>`;
+  $("syncResult").innerHTML = box(0, r.dry_run ? "přibude" : "přibylo", r.add) + box(0, r.dry_run ? "se aktualizuje" : "aktualizováno", r.update) +
+    box(0, r.dry_run ? "se odstraní z indexu" : "odstraněno z indexu", r.delete) + box(0, "převzato (bez verze)", r.adopt) +
+    box(r.unchanged, "beze změny") + (r.skipped && r.skipped.length ? box(0, "přeskočeno (dřív selhalo, čeká na změnu souboru)", r.skipped) : "") + (r.errors && r.errors.length ? box(0, "chyb", r.errors.map(e => e.file + ": " + e.error)) : "");
+  $("syncResult").hidden = false;
+}
+async function runSync(dry) {
+  $("syncPlan").disabled = $("syncRun").disabled = true;
+  $("syncStatus").textContent = dry ? "Porovnávám úložiště s indexem…" : "Synchronizuji (u nových a změněných souborů se počítají embeddingy)…";
+  try {
+    const r = await api("/api/sync?dry_run=" + dry, { method: "POST" });
+    drawSync(r);
+    const changes = r.add.length + r.update.length + r.delete.length + r.adopt.length;
+    $("syncStatus").textContent = dry ? (changes ? `Změny k synchronizaci: ${changes}` : "Index odpovídá úložišti.")
+      : `Hotovo${r.seconds != null ? ` za ${r.seconds} s` : ""}.` + (r.errors.length ? ` Chyby: ${r.errors.length}` : "");
+    if (!dry) loadDocs();
+  } catch (e) { $("syncStatus").textContent = "Chyba: " + e.message; }
+  $("syncPlan").disabled = $("syncRun").disabled = false;
+}
+$("syncPlan").addEventListener("click", () => runSync(true));
+$("syncRun").addEventListener("click", () => runSync(false));
 
 loadConfig();
 loadDocs();

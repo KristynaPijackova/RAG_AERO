@@ -39,7 +39,7 @@ RAG = model si odpověď „dohledá“ v aktuálních dokumentech a cituje zdro
 | **Replica / Partition** | Jednotky škálování (viz kap. 6) |
 
 **Náš index** (`rag-app/app/azure_clients.py`, `index_definition`):
-`id` (key) · `content`, `title`, `context` (searchable, volitelně `cs.microsoft`) · `source`, `doc_type` (filter/facet) · `page`, `chunk`, `date` · `parent` (jen se vrací) · `contentVector` (3072 dim, HNSW, cosine, `stored: false` = šetří místo, vektor se nevrací).
+`id` (key) · `content`, `title`, `context` (searchable, volitelně `cs.microsoft`) · `source`, `doc_type` (filter/facet) · `page`, `chunk`, `date` · `parent` (jen se vrací) · `contentVector` (3072 dim, HNSW, cosine, `stored` + `retrievable: true` = vektor se ukládá i vrací, aby šel ukázat v náhledu; v produkci lze vypnout a ušetřit místo).
 
 **Co jde změnit bez přestavby indexu?** Přidat nové pole, změnit semantic konfiguraci, scoring profily, některé vektorové parametry. **Nejde**: změnit typ pole, analyzátor u existujícího pole, většinu atributů, počet dimenzí. Pak se index smaže a naindexuje znovu (u nás `scripts/reset_index.py` + `ingest.py`).
 

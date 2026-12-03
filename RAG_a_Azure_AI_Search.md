@@ -96,7 +96,7 @@ Index se definuje JSON schématem. Každé pole má typ a atributy, které urču
 | `filterable` | Jde použít v `$filter` (přesná shoda, rozsah). | `doc_type`, `date`, `source` |
 | `sortable` | Jde podle něj řadit (`$orderby`). | `date`, `chunk` |
 | `facetable` | Jde agregovat (počty podle hodnot), např. pro seznam dokumentů. | `source`, `doc_type` |
-| `retrievable` | Pole se vrací ve výsledku. Vektor vracet nemusíme, šetří to přenos. | vše kromě vektoru |
+| `retrievable` | Pole se vrací ve výsledku. U vektoru navíc `stored`: `false` šetří místo, ale vektor pak nejde zobrazit (změna vyžaduje nový index). My ho necháváme `true`, aby šel ukázat v náhledu. | vše |
 | `analyzer` | Jazykový analyzér pro fulltext, pro češtinu `cs.microsoft` nebo `cs.lucene`. Výchozí `standard.lucene` neřeší české skloňování. | `content` |
 | `dimensions` + `vectorSearchProfile` | U vektorového pole (`Collection(Edm.Single)`): počet dimenzí musí sedět s embedding modelem. | `contentVector` |
 
@@ -112,7 +112,7 @@ Index se definuje JSON schématem. Každé pole má typ a atributy, které urču
     {"name": "doc_type","type": "Edm.String", "filterable": true, "facetable": true},
     {"name": "date",    "type": "Edm.DateTimeOffset", "filterable": true, "sortable": true},
     {"name": "contentVector", "type": "Collection(Edm.Single)", "searchable": true,
-       "dimensions": 3072, "vectorSearchProfile": "vprofile", "retrievable": false}
+       "dimensions": 3072, "vectorSearchProfile": "vprofile", "stored": true, "retrievable": true}
   ],
   "vectorSearch": {
     "algorithms": [{"name": "hnsw", "kind": "hnsw",

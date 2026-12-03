@@ -125,6 +125,8 @@
   .scope-btn { border: 1px solid var(--border); background: var(--panel); color: var(--accent); border-radius: 999px;
     padding: 1px 10px; font-size: 12px; cursor: pointer; }
   .scope-btn:hover { background: var(--accent-soft); }
+  .qinfo { margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+  .qinfo b { color: var(--accent); font-weight: 600; }
   .acheck { margin-top: 12px; font-size: 13px; padding: 6px 12px; border-radius: 10px; background: var(--bubble); }
   .acheck.ok { color: var(--ok); } .acheck.problems { color: var(--warn); } .acheck.error, .acheck.pending { color: var(--muted); }
   .acheck summary { cursor: pointer; } .acheck ul { margin: 6px 0 4px 18px; padding: 0; }
@@ -317,7 +319,7 @@
       </nav>
     </div>
     <div class="side-foot">
-      <nav><a href="/dokumenty">Dokumenty</a><a href="/chunking">Porovnat chunking</a><a href="/nahled">Co je v AI Search</a><a href="/trenink">Trénink otázek</a></nav>
+      <nav><a href="/dokumenty">Dokumenty</a><a href="/evaluace">Evaluace</a><a href="/chunking">Porovnat chunking</a><a href="/nahled">Co je v AI Search</a><a href="/trenink">Trénink otázek</a></nav>
     </div>
   </aside>
   <div class="backdrop" id="backdrop"></div>
@@ -389,9 +391,9 @@
         <div class="field"><label for="docType">Typ dokumentu</label>
           <select id="docType"><option value="">všechny</option></select></div>
         <details class="adv" open><summary>Pokročilé</summary>
-          <div class="field" title="off = předchozí otázka se přidá k dotazu; llm = model otázku přeformuluje na samostatnou; multi = víc formulací sloučených přes RRF">
+          <div class="field" title="Navazující otázky. Automaticky = malý model pozná, jestli otázka navazuje na předchozí (A na ploše? / ten předpis…), a jen pak ji doplní; u navazující otázky se přidají i úryvky z předpisu předchozí odpovědi. Bez modelu = předchozí otázka se přidá jen u krátkých / odkazujících otázek. Vždy přepsat = model doplní kontext pokaždé. Víc variant = několik formulací sloučených přes RRF.">
             <label for="rewrite">Přeformulovat dotaz</label>
-            <select id="rewrite"><option value="off">ne</option><option value="llm">ano (LLM)</option><option value="multi">víc variant + RRF</option></select></div>
+            <select id="rewrite"><option value="auto">automaticky (doporučeno)</option><option value="off">bez modelu</option><option value="llm">vždy přepsat (LLM)</option><option value="multi">víc variant + RRF</option></select></div>
           <div class="field" title="Váha vektorové části v hybridu: 1 = rovnocenné s fulltextem, 2 = vektor dvakrát důležitější">
             <label for="vweight">Váha vektoru</label><input type="number" id="vweight" min="0.1" max="10" step="0.1"></div>
           <div class="field" title="Úryvky se skóre semantic rerankeru (0–4) pod prahem model nedostane. 0 = vypnuto. Jen u hybrid + semantic.">
@@ -674,13 +676,13 @@ function updateStrategyUi(resetValues) {
 }
 $("strategy").addEventListener("change", () => updateStrategyUi(true));
 function saveSettings() {
-  const s = {}; for (const id of SETTINGS) { const el = $(id); s[id] = el.type === "checkbox" ? el.checked : el.value; }
+  const s = { _v: 2 }; for (const id of SETTINGS) { const el = $(id); s[id] = el.type === "checkbox" ? el.checked : el.value; }
   try { localStorage.setItem("rag-settings", JSON.stringify(s)); } catch {}
 }
 function restoreSettings() {
   let s = {}; try { s = JSON.parse(localStorage.getItem("rag-settings") || "{}"); } catch {}
   for (const id of SETTINGS) {
-    if (!(id in s)) continue; const el = $(id);
+    if (!(id in s) || (id === "rewrite" && (s._v || 1) < 2)) continue; const el = $(id);   // v1: „off“ byl jen výchozí
     if (el.type === "checkbox") el.checked = s[id]; else if (s[id] !== "") el.value = s[id];
   }
 }
@@ -698,7 +700,7 @@ async function loadConfig() {
     }
     if (!saved.mode) $("mode").value = c.search_mode;
     if (!saved.topk) $("topk").value = c.top_k;
-    if (!saved.rewrite) $("rewrite").value = c.query_rewrite;
+    if (!saved.rewrite || (saved._v || 1) < 2) $("rewrite").value = c.query_rewrite;
     if (!saved.vweight) $("vweight").value = c.vector_weight;
     if (!saved.minscore) $("minscore").value = c.min_reranker_score;
     if (!saved.enrich) $("enrich").value = c.enrich;
@@ -767,6 +769,21 @@ function chatBody(question) {
                           answer_check: $("answerCheck").value || null, conversation_id: convId });
 }
 
+// Jak se otázka vyložila: navazuje na předchozí? hledáno jako… (režim auto / off / llm)
+function queryHtml(q) {
+  if (!q || !q.method || q.method === "-") return "";
+  if (q.follow_up) return `<div class="qinfo"><b>↪ Navazuje na předchozí otázku</b> · hledáno jako „${esc(q.query)}“` +
+    (q.scoped && q.scoped.length ? ` · přednostně i v ${q.scoped.map(esc).join(", ")}` : "") +
+    (q.reason ? ` <span title="${esc(q.method)}">(${esc(q.reason)})</span>` : "") + `</div>`;
+  return `<div class="qinfo">Samostatná otázka – hledáno bez kontextu konverzace${q.reason ? ` (${esc(q.reason)})` : ""}</div>`;
+}
+// Předpisy, které odpověď citovala – posílají se s historií, aby navazující otázka hledala i v nich
+function citedSources(answer, citations) {
+  const nums = new Set(); for (const m of (answer || "").matchAll(/\[(\d+(?:\s*[,;]\s*\d+)*)\]/g)) m[1].split(/\s*[,;]\s*/).forEach(n => nums.add(+n));
+  const used = (citations || []).filter(c => nums.has(c.n)).map(c => c.source);
+  return [...new Set(used.length ? used : (citations || []).map(c => c.source))].slice(0, 5);
+}
+
 function sourcesHtml(meta) {
   // Úryvky seskupené podle dokumentu: hlavička dokumentu jednou, pod ní jeho úryvky [n] se stranou
   const letters = docLetters(meta.citations), groups = new Map();
@@ -825,7 +842,7 @@ async function askStream(question, pending) {
   if (!r.ok) { const b = await r.json().catch(() => ({})); throw new Error(b.detail || ("HTTP " + r.status)); }
   const reader = r.body.getReader(); const dec = new TextDecoder();
   let buf = "", text = "", meta = { citations: [], mode: "" };
-  const draw = () => { pending.innerHTML = render(text || "…", meta.citations) + checkHtml({ ...meta, pending: true }) + sourcesHtml(meta); $("messages").scrollTop = $("messages").scrollHeight; };
+  const draw = () => { pending.innerHTML = render(text || "…", meta.citations) + checkHtml({ ...meta, pending: true }) + queryHtml(meta.query) + sourcesHtml(meta); $("messages").scrollTop = $("messages").scrollHeight; };
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
@@ -859,11 +876,11 @@ $("form").addEventListener("submit", async (e) => {
     const res = $("stream").checked
       ? await askStream(question, pending)
       : await api("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: chatBody(question) });
-    pending.innerHTML = render(res.answer, res.citations) + checkHtml(res) + sourcesHtml(res) + feedbackHtml();
+    pending.innerHTML = render(res.answer, res.citations) + checkHtml(res) + queryHtml(res.query) + sourcesHtml(res) + feedbackHtml();
     pending.dataset.question = question; pending.dataset.answer = res.answer; pending.dataset.mode = res.mode;
     pending._cites = res.citations || [];
     if (res.conversation) { pending.dataset.turn = res.conversation.turn; loadHistory(); }
-    history.push({ role: "user", content: question }, { role: "assistant", content: res.answer });
+    history.push({ role: "user", content: question }, { role: "assistant", content: res.answer, sources: citedSources(res.answer, res.citations) });
   } catch (err) {
     pending.className = "msg error"; pending.textContent = "Chyba: " + err.message;
   }
@@ -897,12 +914,12 @@ async function openConversation(id) {
     convId = id; history.length = 0; setScope(null); $("thread").innerHTML = "";
     for (const t of c.turns) {
       addMessage("user", render(t.question));
-      const m = addMessage("bot", render(t.answer, t.citations) + checkHtml({ check: t.check }) +
+      const m = addMessage("bot", render(t.answer, t.citations) + checkHtml({ check: t.check }) + queryHtml(t.query) +
         sourcesHtml({ citations: t.citations || [], mode: t.mode || "" }) + feedbackHtml());
       Object.assign(m.dataset, { question: t.question, answer: t.answer, mode: t.mode || "", turn: t.turn, conv: id });
       m._cites = t.citations || [];
       if (t.rating) m.querySelector(`.fb button[data-fb="${t.rating}"]`)?.classList.add("on");
-      history.push({ role: "user", content: t.question }, { role: "assistant", content: t.answer });
+      history.push({ role: "user", content: t.question }, { role: "assistant", content: t.answer, sources: citedSources(t.answer, t.citations) });
     }
     markActive(); toggleSide(false); $("q").focus();
   } catch (e) { alert("Konverzaci se nepodařilo načíst: " + e.message); loadHistory(); }

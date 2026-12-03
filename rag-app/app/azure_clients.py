@@ -12,6 +12,7 @@ Každou funkci jde volat samostatně, např. ze skriptů v `scripts/`:
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ import random
 import threading
 import time
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from typing import Callable, Iterator
 from urllib.parse import quote, unquote
 
@@ -31,6 +33,10 @@ TIMEOUT = 60
 
 OPENAI_ENDPOINT = os.getenv("AZURE_OPENAI_ENDPOINT", "").rstrip("/")
 CHAT_DEPLOYMENT = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT", "gpt-5.1")
+# Hodnoticí model pro evaluaci (LLM-as-judge); prázdné = stejný jako chat. Jiný model hodnotí nestranněji.
+JUDGE_DEPLOYMENT = os.getenv("AZURE_OPENAI_JUDGE_DEPLOYMENT", "")
+# Malý model pro výklad navazujících otázek (režim auto); prázdné = hodnoticí, jinak chat
+REWRITE_DEPLOYMENT = os.getenv("AZURE_OPENAI_REWRITE_DEPLOYMENT", "")
 EMBEDDING_DEPLOYMENT = os.getenv("AZURE_OPENAI_EMBEDDING_DEPLOYMENT", "text-embedding-3-large")
 SEARCH_ENDPOINT = os.getenv("AZURE_SEARCH_ENDPOINT", "").rstrip("/")
 SEARCH_INDEX = os.getenv("AZURE_SEARCH_INDEX", "docs")
@@ -94,10 +100,29 @@ def _request(service: str, method: str, url: str, headers: Callable[[], dict[str
     return resp  # pro typovou kontrolu, sem se nedojde
 
 
+_USAGE: contextvars.ContextVar[dict | None] = contextvars.ContextVar("rag_usage", default=None)
+
+
+@contextmanager
+def usage_meter():
+    """Sečte tokeny všech volání modelů uvnitř bloku: {"prompt", "completion", "calls"} (evaluace, odhad ceny)."""
+    acc = {"prompt": 0, "completion": 0, "calls": 0}
+    token = _USAGE.set(acc)
+    try:
+        yield acc
+    finally:
+        _USAGE.reset(token)
+
+
 def _log_usage(kind: str, usage: dict | None) -> None:
     """Spotřeba tokenů do logu → Log Analytics (podklad pro odhad nákladů)."""
     if usage:
         log.info("TOKENS %s %s", kind, json.dumps(usage, separators=(",", ":")))
+        acc = _USAGE.get()
+        if acc is not None:
+            acc["prompt"] += int(usage.get("prompt_tokens") or 0)
+            acc["completion"] += int(usage.get("completion_tokens") or 0)
+            acc["calls"] += 1
 
 
 # --- Azure OpenAI (v1 API) -----------------------------------------------------
@@ -125,11 +150,11 @@ def embed_query(text: str) -> list[float]:
     return embed([text])[0]
 
 
-def chat(messages: list[dict], max_completion_tokens: int = 4000) -> str:
-    """Odpověď modelu najednou."""
+def chat(messages: list[dict], max_completion_tokens: int = 4000, deployment: str | None = None) -> str:
+    """Odpověď modelu najednou. `deployment` = jiný model (např. hodnoticí), výchozí je chat."""
     r = _check("OpenAI chat", _request(
-        "OpenAI chat", "POST", f"{OPENAI_ENDPOINT}/openai/v1/chat/completions", _openai_headers, timeout=120,
-        json={"model": CHAT_DEPLOYMENT, "messages": messages, "max_completion_tokens": max_completion_tokens}))
+        "OpenAI chat", "POST", f"{OPENAI_ENDPOINT}/openai/v1/chat/completions", _openai_headers, timeout=180,
+        json={"model": deployment or CHAT_DEPLOYMENT, "messages": messages, "max_completion_tokens": max_completion_tokens}))
     body = r.json()
     _log_usage("chat", body.get("usage"))
     return body["choices"][0]["message"]["content"] or ""
@@ -188,12 +213,18 @@ def index_definition(vector_dimensions: int, index: str | None = None, analyzer:
             # Nadřazená sekce u strategie parent_child – jen se vrací, neprohledává se
             {"name": "parent", "type": "Edm.String", "searchable": False, "filterable": False,
              "facetable": False, "sortable": False},
+            # Verze originálu [název, ETag] – synchronizace s Blob Storage pozná změněné soubory (app/sync.py)
+            {"name": "source_version", "type": "Edm.String", "searchable": False, "filterable": True,
+             "facetable": True, "sortable": False},
+            # Vektor úseku. stored + retrievable = vektor se uloží i vrací (náhled indexu, portál, ladění).
+            # Stojí to místo navíc; stored nejde u existujícího pole změnit – starý index je potřeba
+            # přeindexovat (rag.reindex_all smaže index a vytvoří ho znovu s tímto schématem).
             {
                 "name": "contentVector",
                 "type": "Collection(Edm.Single)",
                 "searchable": True,
-                "retrievable": False,
-                "stored": False,
+                "retrievable": True,
+                "stored": True,
                 "dimensions": vector_dimensions,
                 "vectorSearchProfile": "vprofile",
             },
@@ -215,6 +246,15 @@ def index_definition(vector_dimensions: int, index: str | None = None, analyzer:
     }
 
 
+def vectors_stored(definition: dict) -> bool | None:
+    """Ukládá index vektory tak, aby se daly vrátit (contentVector stored + retrievable)?
+    None = index nemá vektorové pole. Stará schémata měla stored=false → vektor se nevrací."""
+    f = next((f for f in definition.get("fields", []) if f.get("name") == "contentVector"), None)
+    if f is None:
+        return None
+    return f.get("stored", True) is not False and f.get("retrievable", True) is not False
+
+
 def ensure_index(vector_dimensions: int, index: str | None = None, analyzer: str | None = None) -> None:
     """Vytvoří index, pokud neexistuje. U existujícího indexu doplní chybějící pole
     (přidávat pole AI Search dovoluje, měnit existující ne – na to je delete_index)."""
@@ -223,6 +263,9 @@ def ensure_index(vector_dimensions: int, index: str | None = None, analyzer: str
     definition = index_definition(vector_dimensions, index, analyzer)
     if r.status_code == 200:
         existing = {f["name"] for f in r.json().get("fields", [])}
+        if vectors_stored(r.json()) is False:
+            log.warning("Index %s: vektory se neukládají (contentVector stored=false, vznikl podle starého schématu). "
+                        "Vyhledávání funguje, ale vektor nejde zobrazit – přeindexujte všechny dokumenty.", index)
         missing = [f for f in definition["fields"] if f["name"] not in existing]
         if not missing:
             return
@@ -291,21 +334,23 @@ def _blob_headers() -> dict[str, str]:
     return {**_bearer("https://storage.azure.com/.default"), "x-ms-version": STORAGE_API}
 
 
-def upload_blob(name: str, data: bytes, content_type: str, metadata: dict[str, str] | None = None) -> None:
-    """Uloží originál. `metadata` (např. {"doctype": "smernice"}) se uloží k blobu,
-    aby přežila přeindexování. Hodnoty se kódují, hlavičky smí být jen ASCII."""
+def upload_blob(name: str, data: bytes, content_type: str, metadata: dict[str, str] | None = None,
+                container: str | None = None) -> str:
+    """Uloží originál a vrátí jeho ETag (verze pro synchronizaci). `metadata` (např. {"doctype": "smernice"})
+    se uloží k blobu, aby přežila přeindexování. Hodnoty se kódují, hlavičky smí být jen ASCII."""
     meta = {f"x-ms-meta-{k}": quote(str(v)) for k, v in (metadata or {}).items() if v}
-    _check("Storage upload", _request(
-        "Storage upload", "PUT", f"{BLOB_ENDPOINT}/{BLOB_CONTAINER}/{quote(name)}",
+    r = _check("Storage upload", _request(
+        "Storage upload", "PUT", f"{BLOB_ENDPOINT}/{(container or BLOB_CONTAINER)}/{quote(name)}",
         lambda: {**_blob_headers(), "x-ms-blob-type": "BlockBlob",
                  "Content-Type": content_type or "application/octet-stream", **meta},
         data=data))
+    return (r.headers.get("ETag") or "").strip('"')
 
 
-def download_blob(name: str) -> tuple[bytes, str, dict[str, str]]:
+def download_blob(name: str, container: str | None = None) -> tuple[bytes, str, dict[str, str]]:
     """Vrátí (obsah, content-type, metadata) originálu dokumentu."""
     r = _check("Storage download", _request(
-        "Storage download", "GET", f"{BLOB_ENDPOINT}/{BLOB_CONTAINER}/{quote(name)}", _blob_headers))
+        "Storage download", "GET", f"{BLOB_ENDPOINT}/{(container or BLOB_CONTAINER)}/{quote(name)}", _blob_headers))
     meta = {k[len("x-ms-meta-"):].lower(): unquote(v) for k, v in r.headers.items()
             if k.lower().startswith("x-ms-meta-")}
     return r.content, r.headers.get("Content-Type", "application/octet-stream"), meta
@@ -327,7 +372,50 @@ def list_blobs() -> list[str]:
             return names
 
 
-def delete_blob(name: str) -> None:
-    r = _request("Storage delete", "DELETE", f"{BLOB_ENDPOINT}/{BLOB_CONTAINER}/{quote(name)}", _blob_headers)
+def list_blob_items(prefix: str | None = None, container: str | None = None) -> list[dict]:
+    """Bloby s vlastnostmi: [{name, etag, last_modified, size}] – synchronizace s indexem, sady evaluace."""
+    items: list[dict] = []
+    marker = ""
+    while True:
+        url = f"{BLOB_ENDPOINT}/{(container or BLOB_CONTAINER)}?restype=container&comp=list&maxresults=1000"
+        if prefix:
+            url += f"&prefix={quote(prefix)}"
+        if marker:
+            url += f"&marker={quote(marker)}"
+        r = _check("Storage list", _request("Storage list", "GET", url, _blob_headers))
+        root = ET.fromstring(r.content)
+        for b in root.iter("Blob"):
+            props = b.find("Properties")
+            items.append({"name": b.findtext("Name"),
+                          "etag": ((props.findtext("Etag") if props is not None else None) or "").strip('"'),
+                          "last_modified": props.findtext("Last-Modified") if props is not None else None,
+                          "size": int(props.findtext("Content-Length") or 0) if props is not None else 0})
+        marker = root.findtext("NextMarker") or ""
+        if not marker:
+            return items
+
+
+def delete_blob(name: str, container: str | None = None) -> None:
+    r = _request("Storage delete", "DELETE", f"{BLOB_ENDPOINT}/{(container or BLOB_CONTAINER)}/{quote(name)}", _blob_headers)
     if r.status_code not in (202, 404):
         _check("Storage delete", r)
+
+
+def ensure_container(container: str) -> None:
+    """Založí kontejner, pokud neexistuje (role Storage Blob Data Contributor to smí)."""
+    r = _request("Storage container", "PUT", f"{BLOB_ENDPOINT}/{container}?restype=container", _blob_headers)
+    if r.status_code not in (201, 409):
+        _check("Storage container", r)
+
+
+def start_job(job_id: str) -> str:
+    """Spustí běh Container Apps Jobu přes Azure Resource Manager (identita aplikace potřebuje právo
+    Microsoft.App/jobs/start/action na jobu). Vrací název spuštěného běhu.
+    📖 https://learn.microsoft.com/rest/api/resource-manager/containerapps/jobs/start"""
+    r = _check("Job start", _request(
+        "Job start", "POST", f"https://management.azure.com{job_id}/start?api-version=2024-03-01",
+        lambda: {**_bearer("https://management.azure.com/.default"), "Content-Type": "application/json"}, json={}))
+    try:
+        return r.json().get("name", "")
+    except ValueError:
+        return ""

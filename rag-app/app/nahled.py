@@ -53,6 +53,10 @@ def schema(index: str) -> dict:
         "stats": az.index_stats(index),
         "fields": fields,
         "vector": {"algorithms": vs.get("algorithms", []), "profiles": vs.get("profiles", [])},
+        "vectors_stored": az.vectors_stored(definition),
+        # Jak index se starým schématem (vektor stored=false) vytvořit znovu – liší se podle indexu
+        "vectors_fix": ("POST /api/trenink/reset (smaže a znovu naplní cvičiště)" if index == trenink.INDEX else
+                        "tlačítko „Přeindexovat všechny dokumenty“ (hlavní stránka, panel Chunking)"),
         "semantic": semantic.get("configurations", []),
         "raw": {k: v for k, v in definition.items() if not k.startswith("@odata")},
     }
@@ -60,7 +64,8 @@ def schema(index: str) -> dict:
 
 def documents(index: str, *, source: str | None = None, doc_type: str | None = None, text: str | None = None,
               top: int = 20, skip: int = 0) -> dict:
-    """Uložené záznamy (úseky) tak, jak je vrací AI Search. Vektory se nevracejí (nejsou retrievable)."""
+    """Uložené záznamy (úseky) tak, jak je vrací AI Search – včetně vektoru contentVector, pokud ho
+    index ukládá (stored + retrievable; index podle starého schématu ho nevrací, viz az.vectors_stored)."""
     _check_name(index)
     filters = []
     if source:

@@ -22,6 +22,7 @@ from . import azure_clients as az
 from . import config as cfg
 from .chunkers import embedding_text, enrich, find_references, heading_matches
 from .chunking import Chunk, Document, extract, make_chunks
+from .sync import version_value
 
 log = logging.getLogger("rag")
 
@@ -66,7 +67,7 @@ def delete_source(source: str) -> int:
     return len(ids)
 
 
-def index_chunks(doc: Document, chunks: list[Chunk]) -> None:
+def index_chunks(doc: Document, chunks: list[Chunk], version: str | None = None) -> None:
     """Embeddingy + zápis úseků do indexu.
     Embeduje se `kontext + text` (viz chunkers.enrich), do pole `content` jde jen text úseku."""
     vectors = az.embed([embedding_text(c) for c in chunks])
@@ -84,6 +85,7 @@ def index_chunks(doc: Document, chunks: list[Chunk]) -> None:
             "date": doc.date,
             "context": c.meta.get("context"),
             "parent": c.meta.get("parent"),
+            "source_version": version_value(c.source, version),
             "contentVector": v,
         }
         for c, v in zip(chunks, vectors)
@@ -93,18 +95,18 @@ def index_chunks(doc: Document, chunks: list[Chunk]) -> None:
 def ingest(filename: str, data: bytes, content_type: str, *, strategy: str | None = None,
            size: int | None = None, overlap: int | None = None, doc_type: str | None = None,
            enrich_mode: str | None = None, extractor: str | None = None,
-           upload_original: bool = True) -> dict:
+           upload_original: bool = True, version: str | None = None) -> dict:
     """Celý průchod jednoho dokumentu: extrakce → úseky → obohacení → embeddingy → Blob + index.
-    Znovu nahraný dokument nahradí svou starou verzi."""
+    Znovu nahraný dokument nahradí svou starou verzi. `version` = ETag originálu (při nahrání se zjistí sám)."""
     doc = extract(filename, data, doc_type=doc_type, extractor=extractor)
     chunks = enrich(doc, make_chunks(doc, strategy, size, overlap), enrich_mode)
     if not chunks:
         raise ValueError("V dokumentu se nenašel žádný text (možná sken – potřeboval by OCR, viz RAG_EXTRACTOR).")
 
     if upload_original:
-        az.upload_blob(filename, data, content_type, {"doctype": doc.doc_type} if doc.doc_type else None)
+        version = az.upload_blob(filename, data, content_type, {"doctype": doc.doc_type} if doc.doc_type else None) or version
     removed = delete_source(filename)
-    index_chunks(doc, chunks)
+    index_chunks(doc, chunks, version)
     return {"file": filename, "pages": len(doc.pages), "chunks": len(chunks), "replaced_chunks": removed,
             "doc_type": doc.doc_type, "strategy": strategy or cfg.CHUNK_STRATEGY,
             "enrich": enrich_mode or cfg.ENRICH}
@@ -119,12 +121,18 @@ def reindex_all(*, strategy: str | None = None, size: int | None = None, overlap
     az.delete_index()
     ensure_index()
     results = []
-    for name in az.list_blobs():
+    from .chunking import SUPPORTED
+    from .docintel import IMAGE_TYPES
+    for item in az.list_blob_items():
+        name = item["name"]
+        if not name.lower().endswith(SUPPORTED + IMAGE_TYPES):
+            continue                                     # např. stav synchronizace (_rag-sync/…)
         try:
             data, content_type, meta = az.download_blob(name)
             # typ dokumentu zadaný při nahrání je v metadatech blobu; jinak se odvodí z názvu
             results.append(ingest(name, data, content_type, strategy=strategy, size=size, overlap=overlap,
-                                  doc_type=meta.get("doctype"), enrich_mode=enrich_mode, upload_original=False))
+                                  doc_type=meta.get("doctype"), enrich_mode=enrich_mode, upload_original=False,
+                                  version=item.get("etag")))
         except Exception as e:
             log.exception("reindex %s", name)
             results.append({"file": name, "error": str(e)})
@@ -254,6 +262,68 @@ Doplň kontext z konverzace. Vrať JSON pole řetězců, nic dalšího."""
 def _conversation(history: list[dict] | None, limit: int = 6) -> str:
     recent = [m for m in (history or []) if m.get("role") in ("user", "assistant")][-limit:]
     return "\n".join(f"{m['role']}: {m['content'][:500]}" for m in recent)
+
+
+FOLLOWUP_PROMPT = """Rozhodni, jestli POSLEDNÍ OTÁZKA uživatele navazuje na předchozí konverzaci s chatbotem nad předpisy.
+Navazuje, když bez konverzace nedává smysl nebo je neúplná: zájmena a odkazy („ten“, „tam“, „jeho“, „tento předpis“,
+„výše“), výpustka („A na ploše?“, „A pro zaměstnance?“, „Co když…?“), odkaz na předchozí odpověď („podrobněji“,
+„ten druhý bod“).
+Nenavazuje, když je srozumitelná sama o sobě – i kdyby se týkala podobného tématu nebo šlo o nové téma.
+Když navazuje, přepiš ji na samostatný dotaz pro vyhledávání: doplň z konverzace předmět, předpis, místo či roli.
+Na otázku neodpovídej. Vrať pouze JSON {"navazuje": true/false, "dotaz": "…", "duvod": "do 10 slov"}."""
+
+# Zjevně navazující otázka bez modelu: krátká, začíná „A …/Co když…“, nebo obsahuje odkazovací zájmeno
+_FOLLOW_HINT = re.compile(
+    r"^\s*(a|ale|i|také|taky|ještě|tak|co když|a co|a když)\b|"
+    r"\b(ten|tam|tento|tato|toto|tohle|tom|toho|tomu|něm|něj|nich|jeho|její|jejich|zmíněn\w*|výše|"
+    r"předchozí\w*|podrobněji|totéž|stejn\w* předpis\w*)\b", re.I)
+
+
+def looks_follow_up(question: str, history: list[dict] | None) -> bool:
+    """Levný odhad bez modelu (režim off)."""
+    if not any(m.get("role") == "user" for m in history or []):
+        return False
+    return len(re.findall(r"\w+", question)) <= 4 or bool(_FOLLOW_HINT.search(question))
+
+
+def previous_sources(history: list[dict] | None) -> list[str]:
+    """Předpisy, které citovala poslední odpověď (frontend je posílá v historii jako "sources")."""
+    for m in reversed(history or []):
+        if m.get("role") == "assistant":
+            return [str(s) for s in (m.get("sources") or []) if s][:5]
+    return []
+
+
+def interpret_question(question: str, history: list[dict] | None, mode: str) -> dict:
+    """Jak se otázka vyloží pro vyhledávání: {"query", "follow_up", "reason", "method", "scoped"}.
+    První otázka konverzace se nikdy nepřepisuje (bez volání modelu)."""
+    prev_q = next((m["content"] for m in reversed(history or []) if m.get("role") == "user"), "")
+    info = {"query": question, "follow_up": False, "reason": "", "method": "-", "scoped": []}
+    if not prev_q:
+        return info
+    if mode == "auto":
+        try:
+            raw = az.chat([{"role": "system", "content": FOLLOWUP_PROMPT},
+                           {"role": "user", "content": f"KONVERZACE:\n{_conversation(history)}\n\nPOSLEDNÍ OTÁZKA: {question}"}],
+                          max_completion_tokens=800, deployment=az.REWRITE_DEPLOYMENT or az.JUDGE_DEPLOYMENT or None)
+            m = re.search(r"\{.*\}", raw, re.DOTALL)
+            data = json.loads(m.group(0)) if m else {}
+            fu = bool(data.get("navazuje"))
+            q = str(data.get("dotaz") or "").strip() if fu else ""
+            return {**info, "query": q or question, "follow_up": fu, "reason": str(data.get("duvod") or "")[:120], "method": "model"}
+        except Exception as e:
+            log.warning("Výklad navazující otázky modelem selhal, použiji heuristiku: %s", e)
+            mode = "off"
+            info["method"] = "heuristika (model selhal)"
+    if mode == "off":
+        fu = looks_follow_up(question, history)
+        return {**info, "query": f"{prev_q}\n{question}" if fu else question, "follow_up": fu,
+                "reason": "krátká / odkazující otázka" if fu else "samostatná otázka",
+                "method": info["method"] if info["method"] != "-" else "heuristika"}
+    if mode == "llm":
+        q = rewrite_query(question, history)
+        return {**info, "query": q, "follow_up": q.strip() != question.strip(), "method": "model (přepis vždy)"}
+    return info
 
 
 def rewrite_query(question: str, history: list[dict] | None = None) -> str:
@@ -468,8 +538,9 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
                           top_k: int | None = None, filter: str | None = None, rewrite: str | None = None,
                           vector_weight: float | None = None, min_reranker_score: float | None = None,
                           expand_refs: bool | None = None, neighbors: int | None = None,
-                          llm_rerank_on: bool | None = None) -> tuple[list[dict], str, list[str]]:
+                          llm_rerank_on: bool | None = None, info: dict | None = None) -> tuple[list[dict], str, list[str]]:
     """Vyhledání pro otázku v konverzaci. Vrací (úryvky, režim, použité dotazy).
+    `info` (volitelný dict) se doplní o výklad otázky: navazuje / dotaz / předpisy z předchozí odpovědi.
 
     rewrite: off   – bez historie dotaz = otázka; s historií se přidá předchozí otázka (levné)
              llm   – model přeformuluje otázku na samostatnou (1 volání chatu navíc)
@@ -497,16 +568,26 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
             hits, used = llm_rerank(question, hits, top_k), f"{used} + LLM rerank ({fetch_k}→{top_k})"
         hits, used = _post_process(hits, used, expand, neighbors)
         return hits, used, queries
-    if rewrite == "llm":
-        query = rewrite_query(question, history)
-    else:
-        prev_user = next((m["content"] for m in reversed(history or []) if m.get("role") == "user"), "")
-        query = f"{prev_user}\n{question}".strip() if prev_user else question
+    interp = interpret_question(question, history, rewrite)
+    if info is not None:
+        info.update(interp)
+    query = interp["query"]
     hits, used = search(query, **params)
+    prev = previous_sources(history) if interp["follow_up"] and cfg.FOLLOWUP_PREV_SOURCES else []
+    if prev and not (filter or "").startswith("source eq"):
+        # navazující otázka: přimíchat úryvky z předpisů, které citovala předchozí odpověď
+        scoped = " and ".join(p for p in [f"search.in(source, '{'|'.join(_quote(s) for s in prev)}', '|')", filter] if p)
+        prev_hits, _ = search(query, **{**params, "filter": scoped})
+        if prev_hits:
+            hits = fuse_rrf([hits, prev_hits], fetch_k)
+            used = f"{used} + předpis z předchozí odpovědi"
+            interp["scoped"] = prev
+            if info is not None:
+                info["scoped"] = prev
     if rerank:
-        # model hodnotí vůči samostatné otázce (u rewrite=llm přeformulované), ne vůči slepené historii
-        hits, used = llm_rerank(query if rewrite == "llm" else question, hits, top_k), \
-            f"{used} + LLM rerank ({fetch_k}→{top_k})"
+        # model hodnotí vůči samostatné (u navazující otázky přepsané) otázce, ne vůči slepené historii
+        rq = query if interp["follow_up"] and interp["method"].startswith("model") else question
+        hits, used = llm_rerank(rq, hits, top_k), f"{used} + LLM rerank ({fetch_k}→{top_k})"
     hits, used = _post_process(hits, used, expand, neighbors)
     return hits, used, [query]
 
@@ -627,13 +708,14 @@ def answer(question: str, history: list[dict] | None = None, *, mode: str | None
     check_mode = _check_mode(answer_check)
     if not az.index_exists():
         return {"answer": NO_DOCS, "citations": [], "mode": "-"}
+    info: dict = {}
     hits, used_mode, queries = retrieve_for_question(
         question, history, mode=mode, top_k=top_k, filter=filter, rewrite=rewrite,
         vector_weight=vector_weight, min_reranker_score=min_reranker_score, expand_refs=expand_refs,
-        neighbors=neighbors, llm_rerank_on=llm_rerank_on)
+        neighbors=neighbors, llm_rerank_on=llm_rerank_on, info=info)
     messages = build_messages(question, hits, history)
     result = {"answer": az.chat(messages, cfg.MAX_COMPLETION_TOKENS), "mode": used_mode,
-              "citations": citations(hits)}
+              "citations": citations(hits), "query": info}
     if check_mode != "off":
         check = check_answer(question, result["answer"], hits, check_mode)
         result["answer"] = check.pop("answer")
@@ -658,12 +740,13 @@ def answer_stream(question: str, history: list[dict] | None = None, *, mode: str
         yield {"type": "delta", "text": NO_DOCS}
         yield {"type": "done"}
         return
+    info: dict = {}
     hits, used_mode, queries = retrieve_for_question(
         question, history, mode=mode, top_k=top_k, filter=filter, rewrite=rewrite,
         vector_weight=vector_weight, min_reranker_score=min_reranker_score, expand_refs=expand_refs,
-        neighbors=neighbors, llm_rerank_on=llm_rerank_on)
+        neighbors=neighbors, llm_rerank_on=llm_rerank_on, info=info)
     messages = build_messages(question, hits, history)
-    meta = {"type": "meta", "mode": used_mode, "citations": citations(hits), "answer_check": check_mode}
+    meta = {"type": "meta", "mode": used_mode, "citations": citations(hits), "answer_check": check_mode, "query": info}
     if debug:
         meta["debug"] = _debug(messages, hits, filter, queries)
     yield meta
