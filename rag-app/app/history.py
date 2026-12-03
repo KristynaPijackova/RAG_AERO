@@ -1,13 +1,15 @@
 """
 Historie konverzací: Azure Cosmos DB for NoSQL (serverless), bez nastavení jen v paměti aplikace.
 
-Uživatel: aplikace má jedno společné přihlášení, proto prohlížeč posílá náhodné ID (hlavička X-Client-Id,
-uložené v localStorage). Každý tak vidí jen svou historii. Není to zabezpečení proti útoku – pro skutečné
-oddělení uživatelů zapněte přihlášení přes Entra ID (Easy Auth) a jako userId použijte jeho identitu.
+Uživatel (userId = partition key, určuje main._history_user):
+  AUTH_MODE=entra  – "entra:<object ID>" přihlášeného uživatele z Easy Auth (stálé, nejde podvrhnout).
+                     Čitelné jméno (UPN) je v poli userName – jen pro dohledání, klíčem není.
+  basic / off      – "client:<náhodné ID prohlížeče>" (hlavička X-Client-Id z localStorage). Každý vidí jen svou
+                     historii, ale není to zabezpečení proti útoku – ID jde podvrhnout.
 
 Kontejner `conversations`, partition key /userId, dva typy záznamů:
-  conv  – souhrn pro seznam:  {id: <convId>, userId, type: "conv", title, created, updated, turns}
-  turn  – jedna otázka:       {id: <convId>-0001, userId, type: "turn", convId, turn, ts, question, answer,
+  conv  – souhrn pro seznam:  {id: <convId>, userId, userName, type: "conv", title, created, updated, turns}
+  turn  – jedna otázka:       {id: <convId>-0001, userId, userName, type: "turn", convId, turn, ts, question, answer,
                                mode, citations, check, settings, rating}
 Záznamy se mažou samy po RAG_HISTORY_TTL_DAYS (TTL kontejneru nastavuje infra/modules/cosmos.bicep).
 
@@ -139,17 +141,20 @@ def _citation(c: dict) -> dict:
     return keep
 
 
-def save_turn(user: str, conv_id: str, question: str, result: dict, settings: dict | None = None) -> int:
-    """Uloží otázku a odpověď (vč. zdrojů a výsledku kontroly). Vrací pořadí otázky v konverzaci (1, 2, …)."""
+def save_turn(user: str, conv_id: str, question: str, result: dict, settings: dict | None = None,
+              user_name: str | None = None) -> int:
+    """Uloží otázku a odpověď (vč. zdrojů a výsledku kontroly). Vrací pořadí otázky v konverzaci (1, 2, …).
+    user_name – čitelné jméno (UPN) pro dohledání v Cosmos DB; klíčem je `user`."""
     st = store()
     conv = st.get(user, conv_id) or {"id": conv_id, "userId": user, "type": "conv", "created": _now(), "turns": 0,
                                      "title": " ".join(question.split())[:80]}
     turn = int(conv.get("turns", 0)) + 1
-    st.upsert({"id": f"{conv_id}-{turn:04d}", "userId": user, "type": "turn", "convId": conv_id, "turn": turn, "ts": _now(),
+    st.upsert({"id": f"{conv_id}-{turn:04d}", "userId": user, "userName": user_name, "type": "turn", "convId": conv_id,
+               "turn": turn, "ts": _now(),
                "question": question, "answer": result.get("answer", ""), "mode": result.get("mode", ""),
                "citations": [_citation(c) for c in result.get("citations") or []],
                "check": result.get("check"), "query": result.get("query"), "settings": settings or {}, "rating": None})
-    conv.update(turns=turn, updated=_now())
+    conv.update(turns=turn, updated=_now(), userName=user_name or conv.get("userName"))
     st.upsert(conv)
     return turn
 

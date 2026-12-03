@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dokumenty – RAG chatbot</title>
+<script src="/static/role.js"></script>
 <style>
   /* Správa dokumentů: nahrání (s nastavením chunkingu) a seznam dokumentů v indexu. Stejný vzhled jako chat. */
   :root {
@@ -83,10 +84,11 @@
   <h1>Dokumenty</h1>
   <a class="back" href="/evaluace">Evaluace</a>
   <a class="back" href="/">← Zpět do chatu</a>
+  <a class="back" href="/.auth/logout" data-logout hidden>Odhlásit</a>
 </header>
 
 <main class="wrap">
-  <section class="card" aria-labelledby="hUp">
+  <section class="card admin-only" aria-labelledby="hUp">
     <h2 id="hUp">Nahrát dokumenty</h2>
     <label class="drop" id="drop">
       <input type="file" id="file" multiple accept=".pdf,.docx,.txt,.md,.csv">
@@ -115,7 +117,7 @@
     <ul class="queue" id="queue"></ul>
   </section>
 
-  <section class="card sync" aria-labelledby="hSync">
+  <section class="card sync admin-only" aria-labelledby="hSync">
     <h2 id="hSync">Synchronizace s úložištěm</h2>
     <p class="hint">Soubory nahrané přes tuto stránku jsou v indexu hned. Když se do Blob Storage dostane soubor
       jinou cestou (portál, Storage Explorer, jiný systém), nebo se tam změní či smaže, synchronizace index srovná:
@@ -226,9 +228,9 @@ function drawDocs() {
         <a class="act" href="/?view=${enc(d.name)}" title="Otevřít dokument v náhledu v chatu">📄 Náhled</a>
         <a class="act" href="/?scope=${enc(d.name)}" title="Otevřít chat, který hledá jen v tomto dokumentu">🔎 Ptát se</a>
         <a class="act" href="/chunking?file=${enc(d.name)}" title="Porovnat strategie chunkingu na tomto dokumentu">✂ Chunking</a>
-        <button type="button" class="act del" data-del="${esc(d.name)}">Smazat</button>
+        <button type="button" class="act del admin-only" data-del="${esc(d.name)}">Smazat</button>
       </div></td></tr>`).join("")
-    : `<tr><td colspan="3" class="empty">${DOCS.length ? "Žádný dokument neodpovídá hledání." : "Zatím žádné dokumenty – nahrajte první nahoře."}</td></tr>`;
+    : `<tr><td colspan="3" class="empty">${DOCS.length ? "Žádný dokument neodpovídá hledání." : "Zatím žádné dokumenty."}</td></tr>`;
 }
 async function loadDocs() {
   try {

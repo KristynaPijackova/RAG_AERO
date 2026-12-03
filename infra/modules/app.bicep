@@ -45,6 +45,17 @@ param apiTargetPort int = 80
 param entraClientId string = ''
 @secure()
 param entraClientSecret string = ''
+@description('Název secretu v Key Vaultu s client secretem app registrace. Vyplněné = Container App si secret čte z KV (managed identitou) a entraClientSecret se nepoužije.')
+#disable-next-line secure-secrets-in-params // je to jen název secretu, ne hodnota
+param entraClientSecretKvName string = ''
+@description('Hodnoty claimů roles/groups pro roli Admin (název app role nebo object ID skupiny, oddělené čárkou).')
+param authAdmin string = 'Admin'
+@description('Hodnoty claimů roles/groups pro roli Uživatel (bez nahrávání do indexu).')
+param authUser string = 'Uzivatel'
+@description('Název secretu v Key Vaultu s hodnotou AUTH_ADMIN. Vyplněné = přednost před authAdmin.')
+param authAdminKvName string = ''
+@description('Název secretu v Key Vaultu s hodnotou AUTH_USER. Vyplněné = přednost před authUser.')
+param authUserKvName string = ''
 
 @description('Volitelně omezit web jen na tyto IP rozsahy (např. firemní egress). Prázdné = bez omezení, ochrana jen Entra ID.')
 param allowedIpRanges array = []
@@ -53,6 +64,21 @@ var suffix = take(uniqueString(resourceGroup().id), 6)
 var cleanPrefix = toLower(replace(prefix, '-', ''))
 var authSecretName = 'microsoft-provider-authentication-secret'
 var authEnabled = !empty(entraClientId)
+var authSecret = empty(entraClientSecretKvName)
+  ? { name: authSecretName, value: entraClientSecret }
+  : { name: authSecretName, keyVaultUrl: '${keyVaultUri}secrets/${entraClientSecretKvName}', identity: appIdentityId }
+// Role (AUTH_ADMIN / AUTH_USER) buď přímo, nebo z Key Vaultu: Container App secret s keyVaultUrl → env secretRef.
+// Hodnotu čte managed identita aplikace (Key Vault Secrets User). Bez verze v URL se změna v KV načte
+// do ~30 min, do aplikace se dostane až po restartu revize (env se čte při startu kontejneru).
+var kvUrl = '${keyVaultUri}secrets/'
+var roleSecrets = concat(
+  empty(authAdminKvName) ? [] : [ { name: 'auth-admin', keyVaultUrl: '${kvUrl}${authAdminKvName}', identity: appIdentityId } ],
+  empty(authUserKvName) ? [] : [ { name: 'auth-user', keyVaultUrl: '${kvUrl}${authUserKvName}', identity: appIdentityId } ])
+var authEnv = authEnabled ? [
+  { name: 'AUTH_MODE', value: 'entra' }
+  empty(authAdminKvName) ? { name: 'AUTH_ADMIN', value: authAdmin } : { name: 'AUTH_ADMIN', secretRef: 'auth-admin' }
+  empty(authUserKvName) ? { name: 'AUTH_USER', value: authUser } : { name: 'AUTH_USER', secretRef: 'auth-user' }
+] : []
 
 // --- Azure Container Registry (Premium = jediný tier s private endpointy) ---------
 // https://learn.microsoft.com/azure/container-registry/container-registry-private-link
@@ -191,7 +217,7 @@ resource web 'Microsoft.App/containerApps@2024-03-01' = {
           identity: appIdentityId
         }
       ]
-      secrets: authEnabled ? [ { name: authSecretName, value: entraClientSecret } ] : []
+      secrets: authEnabled ? concat([ authSecret ], roleSecrets) : []
     }
     template: {
       containers: [
@@ -199,7 +225,7 @@ resource web 'Microsoft.App/containerApps@2024-03-01' = {
           name: 'web'
           image: webImage
           resources: { cpu: json('0.5'), memory: '1Gi' }
-          env: concat(commonEnv, deployApi ? [ { name: 'API_BASE_URL', value: 'http://ca-${prefix}-api' } ] : [])
+          env: concat(commonEnv, authEnv, deployApi ? [ { name: 'API_BASE_URL', value: 'http://ca-${prefix}-api' } ] : [])
         }
       ]
       scale: { minReplicas: 1, maxReplicas: 3 }
@@ -217,6 +243,7 @@ resource webAuth 'Microsoft.App/containerApps/authConfigs@2024-03-01' = if (auth
     globalValidation: {
       unauthenticatedClientAction: 'RedirectToLoginPage'
       redirectToProvider: 'azureactivedirectory'
+      excludedPaths: [ '/api/health' ]   // kontrola dostupnosti bez přihlášení
     }
     identityProviders: {
       azureActiveDirectory: {

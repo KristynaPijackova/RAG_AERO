@@ -280,6 +280,11 @@ az ad sp update --id <CLIENT_ID> --set appRoleAssignmentRequired=true
 # Entra ID → Enterprise applications → <app> → Users and groups → Add → skupina hackathonu
 ```
 
+Role v aplikaci (**Admin** vše, **Uživatel** bez změn indexu) se berou z claimů `roles` / `groups` tokenu,
+viz [rag-app/README.md – Přihlášení a role](rag-app/README.md#přihlášení-a-role). Env proměnné `AUTH_MODE=entra`,
+`AUTH_ADMIN`, `AUTH_USER` nastaví Bicep, když je vyplněné `entraClientId`. Client secret může být v Key Vaultu
+(`-EntraClientSecretKvName`). `/api/health` je z přihlášení vyjmutá (`excludedPaths`).
+
 📖 https://learn.microsoft.com/azure/container-apps/authentication-entra
 📖 https://learn.microsoft.com/azure/container-apps/authentication
 📖 https://learn.microsoft.com/entra/identity-platform/howto-restrict-your-app-to-a-set-of-users

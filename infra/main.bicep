@@ -60,6 +60,17 @@ param apiTargetPort int = 80
 param entraClientId string = ''
 @secure()
 param entraClientSecret string = ''
+@description('Název secretu v Key Vaultu s client secretem app registrace (doporučeno místo entraClientSecret).')
+#disable-next-line secure-secrets-in-params // je to jen název secretu, ne hodnota
+param entraClientSecretKvName string = ''
+@description('Role Admin: názvy app rolí nebo object ID skupin z tokenu, oddělené čárkou.')
+param authAdmin string = 'Admin'
+@description('Role Uživatel (vše kromě změn indexu): názvy app rolí nebo object ID skupin.')
+param authUser string = 'Uzivatel'
+@description('Název secretu v Key Vaultu s hodnotou AUTH_ADMIN (přednost před authAdmin).')
+param authAdminKvName string = ''
+@description('Název secretu v Key Vaultu s hodnotou AUTH_USER (přednost před authUser).')
+param authUserKvName string = ''
 param allowedIpRanges array = []
 
 @description('Cosmos DB (serverless) pro historii konverzací')
@@ -165,6 +176,11 @@ module app 'modules/app.bicep' = {
     apiTargetPort: apiTargetPort
     entraClientId: entraClientId
     entraClientSecret: entraClientSecret
+    entraClientSecretKvName: entraClientSecretKvName
+    authAdmin: authAdmin
+    authUser: authUser
+    authAdminKvName: authAdminKvName
+    authUserKvName: authUserKvName
     allowedIpRanges: allowedIpRanges
   }
 }

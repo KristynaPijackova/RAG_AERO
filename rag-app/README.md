@@ -127,7 +127,36 @@ Povolené jsou jen indexy této aplikace (`docs` a `trenink-knihy`). U každého
 
 API: `GET /api/nahled/indexes`, `GET /api/nahled/{index}/schema`, `GET /api/nahled/{index}/documents`.
 
-## Přihlášení (společné jméno a heslo)
+## Přihlášení a role
+
+Režim určuje env `AUTH_MODE` (kód v `app/auth.py`):
+
+| `AUTH_MODE` | Přihlášení | Role |
+|---|---|---|
+| `entra` | Entra ID (Easy Auth před aplikací) | **Admin** / **Uživatel** podle claimů tokenu; bez role → 403 |
+| `basic` (výchozí, když je `APP_PASSWORD`) | společné jméno a heslo | všichni Admin |
+| `off` (výchozí bez `APP_PASSWORD`) | žádné (lokální vývoj) | všichni Admin |
+
+### Entra ID: Admin a Uživatel
+
+- `AUTH_ADMIN`, `AUTH_USER` – seznam hodnot oddělených čárkou, porovnává se s claimy `roles` (app role)
+  a `groups` (object ID skupin) z ID tokenu. Výchozí `Admin` / `Uzivatel` = názvy app rolí.
+  Se skupinami místo app rolí: v app registraci zapnout claim `groups` a dát sem object ID skupin.
+- **Admin** smí všechno. **Uživatel** vidí chat, zdroje a dokumenty, testovací scénáře a výsledky evaluací,
+  může spouštět evaluace a porovnávat chunking. **Nesmí** nic, co mění index nebo úložiště: nahrávat a mazat dokumenty,
+  synchronizovat, přeindexovat, nahrávat / mazat / upravovat sady scénářů, mazat běhy, resetovat index cvičiště.
+- Kontrolu dělá backend (endpointy s `dependencies=ADMIN` v `app/main.py`, jinak 403). Frontend
+  (`static/role.js`) jen skrývá prvky s třídou `admin-only`.
+- Změna role se projeví po odhlášení (`/.auth/logout`) a novém přihlášení.
+- **Historie konverzací** (Cosmos DB, `app/history.py`) je klíčovaná object ID uživatele z tokenu
+  (`userId = "entra:<oid>"`), takže přežije změnu UPN. Čitelné jméno je v poli `userName` (i v logu `FEEDBACK`).
+  Hlavička `X-Client-Id` z prohlížeče se v režimu `entra` ignoruje (šla by podvrhnout); bez object ID se historie
+  neuloží a `/api/conversations` vrátí 401. V režimech `basic` / `off` zůstává historie podle ID prohlížeče
+  (`client:<X-Client-Id>`) – historie z nich se po přepnutí na `entra` nezobrazí.
+- Secret app registrace: `deploy.ps1 -EntraClientId <appId> -EntraClientSecretKvName <název secretu v KV>`
+  – Container App si ho čte z Key Vaultu managed identitou. `-AuthAdmin` / `-AuthUser` nastaví env proměnné výše.
+
+### Společné jméno a heslo (`basic`)
 
 Celá aplikace (stránky i API) je za HTTP Basic přihlášením, jedno jméno a heslo pro všechny.
 Volná je jen `/api/health`. Prohlížeč zobrazí vlastní přihlašovací okno a pamatuje si ho do zavření.

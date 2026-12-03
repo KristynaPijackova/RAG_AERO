@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RAG chatbot – hackathon</title>
+<script src="/static/role.js"></script>
 <style>
   /* Vzhled ve stylu chatovacích aplikací: boční panel (dokumenty + nastavení), konverzace v centrovaném
      sloupci, odpovědi asistenta bez bubliny, otázky jako šedá bublina vpravo, zaoblený vstup dole. */
@@ -308,7 +309,7 @@
         <ul class="convs" id="convs"><li class="convs-empty">Načítám…</li></ul>
       </div>
       <div class="side-section">
-        <p class="side-title"><span>Dokumenty</span><a href="/dokumenty" class="side-link" title="Nahrát a spravovat dokumenty">＋ Nahrát / spravovat</a></p>
+        <p class="side-title"><span>Dokumenty</span><a href="/dokumenty" class="side-link admin-only" title="Nahrát a spravovat dokumenty">＋ Nahrát / spravovat</a><a href="/dokumenty" class="side-link user-only" title="Seznam dokumentů v indexu">Seznam</a></p>
         <ul class="docs" id="docs"><li><small>Načítám…</small></li></ul>
       </div>
 
@@ -319,7 +320,7 @@
       </nav>
     </div>
     <div class="side-foot">
-      <nav><a href="/dokumenty">Dokumenty</a><a href="/evaluace">Evaluace</a><a href="/chunking">Porovnat chunking</a><a href="/nahled">Co je v AI Search</a><a href="/trenink">Trénink otázek</a></nav>
+      <nav><a href="/dokumenty">Dokumenty</a><a href="/evaluace">Evaluace</a><a href="/chunking">Porovnat chunking</a><a href="/nahled">Co je v AI Search</a><a href="/trenink">Trénink otázek</a><a href="/.auth/logout" data-logout hidden>Odhlásit</a></nav>
     </div>
   </aside>
   <div class="backdrop" id="backdrop"></div>
@@ -413,7 +414,7 @@
         <label class="check"><input type="checkbox" id="debug"> Debug: úryvky a prompt</label>
       </section>
 
-      <section class="set-col" aria-labelledby="hChunk">
+      <section class="set-col admin-only" aria-labelledby="hChunk">
         <h3 id="hChunk">Chunking</h3>
         <p class="hint">Platí pro nově nahrané dokumenty a pro přeindexování.</p>
         <div class="field"><label for="strategy">Strategie</label>
@@ -597,7 +598,7 @@ async function loadDocs() {
       `<li title="${esc(d.name)}"><span class="name">${esc(d.name)}</span><small>${d.chunks} částí</small>
        <button title="Náhled dokumentu" data-view="${esc(d.name)}">📄</button>
        <button title="Ptát se jen v tomto dokumentu" data-scope="${esc(d.name)}">🔎</button>
-       <button title="Smazat z indexu" data-name="${esc(d.name)}">✕</button></li>`).join("")
+       <button class="admin-only" title="Smazat z indexu" data-name="${esc(d.name)}">✕</button></li>`).join("")
       : "<li><small>Zatím žádné dokumenty</small></li>";
   } catch (e) { $("docs").innerHTML = `<li><small style="color:var(--error)">${esc(e.message)}</small></li>`; }
 }
@@ -1146,7 +1147,8 @@ document.addEventListener("click", e => {
 });
 
 
-api("/api/me").then(r => { if (r.user) $("who").textContent = r.user; }).catch(() => {});
+window.ME.then(r => { if (r.user) $("who").innerHTML = esc(r.user) +
+  (r.role_label ? ` <span class="role-badge">${esc(r.role_label)}</span>` : ""); });
 restoreSettings();
 loadDocs();
 loadConfig().then(updatePill);

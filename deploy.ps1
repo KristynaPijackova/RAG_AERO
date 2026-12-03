@@ -38,6 +38,15 @@ param(
 
     # Existující app registrace (když ji vytvoří admin). Secret pak dejte do $env:ENTRA_CLIENT_SECRET.
     [string] $EntraClientId = '',
+    # Název secretu v Key Vaultu s client secretem app registrace (Container App si ho čte managed identitou).
+    # Vyplněné = skript secret nevytváří ani nečte z $env:ENTRA_CLIENT_SECRET.
+    [string] $EntraClientSecretKvName = '',
+    # Role v aplikaci: názvy app rolí nebo object ID skupin z tokenu (oddělené čárkou)
+    [string] $AuthAdmin = 'Admin',
+    [string] $AuthUser = 'Uzivatel',
+    # Totéž z Key Vaultu: názvy secretů s hodnotou AUTH_ADMIN / AUTH_USER (mají přednost před -AuthAdmin/-AuthUser)
+    [string] $AuthAdminKvName = '',
+    [string] $AuthUserKvName = '',
     [switch] $SkipAuth,
 
     [switch] $DeployApi,
@@ -131,8 +140,15 @@ Write-Step '3/6 App registrace pro přihlášení přes Entra ID'
 $clientId = $EntraClientId
 $clientSecret = ''
 $createdAppReg = $false
+if (-not $SkipAuth -and $EntraClientSecretKvName -and -not $EntraClientId) {
+    throw '-EntraClientSecretKvName vyžaduje i -EntraClientId (secret v Key Vaultu patří existující app registraci).'
+}
 if ($SkipAuth) {
+    $clientId = ''                  # jinak by Bicep Easy Auth přesto zapnul (authEnabled = !empty(entraClientId))
+    $EntraClientSecretKvName = ''
     Write-Warn2 'Easy Auth vypnutý (-SkipAuth). Web bude veřejně přístupný BEZ přihlášení!'
+} elseif ($clientId -and $EntraClientSecretKvName) {
+    Write-Ok "Používám existující app registraci: $clientId, secret z Key Vaultu: $EntraClientSecretKvName"
 } elseif ($clientId) {
     Write-Ok "Používám existující app registraci: $clientId"
     $clientSecret = $env:ENTRA_CLIENT_SECRET
@@ -171,6 +187,11 @@ $parameters = @{
         deployApi            = @{ value = $DeployApi.IsPresent }
         entraClientId        = @{ value = $clientId }
         entraClientSecret    = @{ value = $clientSecret }
+        entraClientSecretKvName = @{ value = $EntraClientSecretKvName }
+        authAdmin            = @{ value = $AuthAdmin }
+        authUser             = @{ value = $AuthUser }
+        authAdminKvName      = @{ value = $AuthAdminKvName }
+        authUserKvName       = @{ value = $AuthUserKvName }
         allowedIpRanges      = @{ value = @($AllowedIpRanges) }
     }
 }
@@ -232,6 +253,13 @@ DALŠÍ KROKY (viz NAVOD.md):
        ./rag.ps1 -ResourceGroup $ResourceGroup stats
 "@
 
+if ($clientId -and -not $SkipAuth) {
+    $adminSrc = if ($AuthAdminKvName) { "KV secret '$AuthAdminKvName'" } else { "'$AuthAdmin'" }
+    $userSrc = if ($AuthUserKvName) { "KV secret '$AuthUserKvName'" } else { "'$AuthUser'" }
+    Write-Warn2 "Aplikace běží s AUTH_MODE=entra: pustí jen uživatele s rolí Admin ($adminSrc) nebo Uživatel ($userSrc)."
+    Write-Host  '     Bez nich dostane každý 403. App role (nebo claim groups + object ID skupin v -AuthAdmin/-AuthUser)'
+    Write-Host  '     a přiřazení skupin nastavuje správce Entra ID – skript je nezakládá. Viz rag-app/README.md, Přihlášení a role.'
+}
 if ($createdAppReg) {
     Write-Warn2 'Doporučení: omezte přístup jen na přiřazené uživatele/skupinu:'
     Write-Host "     az ad sp update --id $clientId --set appRoleAssignmentRequired=true"

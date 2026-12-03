@@ -3,21 +3,20 @@ FastAPI backend + statický frontend pro RAG chatbota nad Azure AI Search.
 """
 from __future__ import annotations
 
-import base64
+import html
 import json
 import logging
-import os
 import re
-import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from . import auth
 from . import azure_clients as az
 from . import config as cfg
 from . import rag
@@ -44,36 +43,53 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="RAG hackathon", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
-# --- Společné přihlášení (HTTP Basic) ----------------------------------------------
-# Jedno jméno a heslo pro všechny, z env proměnných APP_USER / APP_PASSWORD
-# (heslo v Container App jako secret). Bez APP_PASSWORD je přihlášení vypnuté.
-# Prohlížeč si přihlášení pamatuje do zavření okna. Chrání stránky i API.
-APP_USER = os.getenv("APP_USER", "hackathon")
-APP_PASSWORD = os.getenv("APP_PASSWORD", "")
+# --- Přihlášení a role (app/auth.py) --------------------------------------------------
+# AUTH_MODE=entra: Entra ID přes Easy Auth, role Admin / Uživatel z claimů roles/groups
+#   (AUTH_ADMIN, AUTH_USER). Uživatel nesmí nic, co mění index nebo úložiště – endpointy
+#   s `dependencies=ADMIN` níž.
+# AUTH_MODE=basic (výchozí s APP_PASSWORD): společné jméno a heslo, všichni Admin.
+# AUTH_MODE=off (výchozí bez APP_PASSWORD): bez přihlášení, všichni Admin.
 OPEN_PATHS = {"/api/health"}           # pro kontroly dostupnosti
+ADMIN = [Depends(auth.require_admin)]
 
-
-def _credentials_ok(header: str) -> bool:
-    if not header.lower().startswith("basic "):
-        return False
-    try:
-        user, _, password = base64.b64decode(header[6:]).decode("utf-8").partition(":")
-    except Exception:
-        return False
-    user_ok = secrets.compare_digest(user.encode(), APP_USER.encode())
-    password_ok = secrets.compare_digest(password.encode(), APP_PASSWORD.encode())
-    return user_ok and password_ok
+_NO_ROLE_HTML = """<!doctype html><meta charset="utf-8"><title>Přístup odepřen</title>
+<body style="font:16px/1.6 system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 16px">
+<h1 style="font-size:22px">Nemáte přístup do aplikace</h1>
+<p>Jste přihlášeni jako <b>{user}</b>, ale váš účet není ve skupině pro tuto aplikaci (Admin ani Uživatel).
+Požádejte správce o přidání. Pokud vás právě přidal, odhlaste se a přihlaste znovu.</p>
+<p><a href="/.auth/logout">Odhlásit se</a></p></body>"""
 
 
 @app.middleware("http")
-async def basic_auth(request: Request, call_next):
-    if not APP_PASSWORD or request.url.path in OPEN_PATHS:
+async def auth_middleware(request: Request, call_next):
+    path = request.url.path
+    if path in OPEN_PATHS:
         return await call_next(request)
-    if _credentials_ok(request.headers.get("authorization", "")):
+
+    if auth.MODE == "entra":
+        p = auth.principal(request)
+        if p is None:
+            # Easy Auth nepustí nepřihlášené dál – chybějící hlavička znamená chybnou konfiguraci → zavřít
+            log.warning("AUTH chybí X-MS-CLIENT-PRINCIPAL %s %s (je zapnutý Easy Auth?)", request.method, path)
+            return Response("Nepřihlášeno.", status_code=401, media_type="text/plain; charset=utf-8")
+        request.state.principal = p
+        request.state.role = auth.entra_role(p)
+        if request.state.role is None:
+            user = auth.user_name(request) or "?"
+            log.info("AUTH bez role %s %s %s", user, request.method, path)
+            if path.startswith("/api/"):
+                return Response(json.dumps({"detail": "Váš účet nemá roli Admin ani Uživatel."}, ensure_ascii=False),
+                                status_code=403, media_type="application/json")
+            return Response(_NO_ROLE_HTML.format(user=html.escape(user)), status_code=403,
+                            media_type="text/html; charset=utf-8")
         return await call_next(request)
-    log.info("AUTH odmítnuto %s %s", request.method, request.url.path)
-    return Response("Pro vstup do aplikace se přihlaste.", status_code=401, media_type="text/plain; charset=utf-8",
-                    headers={"WWW-Authenticate": 'Basic realm="RAG hackathon", charset="UTF-8"'})
+
+    if auth.MODE == "basic" and not auth.basic_ok(request.headers.get("authorization", "")):
+        log.info("AUTH odmítnuto %s %s", request.method, path)
+        return Response("Pro vstup do aplikace se přihlaste.", status_code=401, media_type="text/plain; charset=utf-8",
+                        headers={"WWW-Authenticate": 'Basic realm="RAG hackathon", charset="UTF-8"'})
+    request.state.role = auth.ADMIN          # basic / off: jedna společná role
+    return await call_next(request)
 
 
 class ChatRequest(BaseModel):
@@ -113,14 +129,18 @@ class ReindexRequest(BaseModel):
 
 
 def _user(request: Request) -> str | None:
-    # Easy Auth (Entra ID) vkládá jméno přihlášeného uživatele do hlavičky
-    return request.headers.get("x-ms-client-principal-name")
+    # Easy Auth (Entra ID) vkládá jméno přihlášeného uživatele do hlavičky (jen v režimu entra – jinak by šla podvrhnout)
+    return auth.user_name(request)
 
 
 def _history_user(request: Request) -> str | None:
-    """Klíč historie: přihlášený uživatel (Entra ID), jinak náhodné ID prohlížeče z hlavičky X-Client-Id."""
-    if (u := _user(request)):
-        return "entra:" + u.lower()
+    """Klíč historie (partition key userId v Cosmos DB).
+    entra: "entra:<object ID>" přihlášeného uživatele – stálé i po změně UPN. Bez object ID None
+           (žádný fallback na X-Client-Id, ten by šel podvrhnout a číst cizí historii).
+    basic / off: "client:<náhodné ID prohlížeče>" z hlavičky X-Client-Id (společné přihlášení)."""
+    if auth.MODE == "entra":
+        oid = auth.user_id(request)
+        return "entra:" + oid if oid else None
     cid = request.headers.get("x-client-id", "")
     return "client:" + cid if history.CLIENT_ID.match(cid) else None
 
@@ -136,7 +156,8 @@ def _save(request: Request, req, result: dict) -> dict | None:
     if not (user and req.conversation_id):
         return None
     try:
-        turn = history.save_turn(user, req.conversation_id, req.question.strip(), result, _settings(req))
+        turn = history.save_turn(user, req.conversation_id, req.question.strip(), result, _settings(req),
+                                 user_name=_user(request))
         return {"id": req.conversation_id, "turn": turn}
     except Exception:
         log.exception("uložení historie")
@@ -155,7 +176,9 @@ def health():
 
 @app.get("/api/me")
 def me(request: Request):
-    return {"user": _user(request)}
+    role = auth.role(request)
+    return {"user": _user(request), "role": role, "role_label": auth.ROLE_LABELS.get(role) if auth.MODE == "entra" else None,
+            "auth_mode": auth.MODE, "can_manage": role == auth.ADMIN}
 
 
 @app.get("/api/config")
@@ -189,7 +212,7 @@ def documents():
         raise HTTPException(502, str(e))
 
 
-@app.post("/api/upload")
+@app.post("/api/upload", dependencies=ADMIN)
 async def upload(files: list[UploadFile] = File(...), doc_type: str | None = Form(None),
                  strategy: str | None = Form(None), size: int | None = Form(None),
                  overlap: int | None = Form(None), enrich: str | None = Form(None)):
@@ -216,7 +239,7 @@ async def upload(files: list[UploadFile] = File(...), doc_type: str | None = For
     return results
 
 
-@app.post("/api/sync")
+@app.post("/api/sync", dependencies=ADMIN)
 def sync_storage(dry_run: bool = Query(False)):
     """Srovná index s Blob Storage (nové, změněné a smazané soubory). dry_run=true jen ukáže, co by se stalo."""
     from . import sync
@@ -227,7 +250,7 @@ def sync_storage(dry_run: bool = Query(False)):
         raise HTTPException(502, str(e))
 
 
-@app.post("/api/reindex")
+@app.post("/api/reindex", dependencies=ADMIN)
 def reindex(req: ReindexRequest):
     """Smaže index a znovu zaindexuje všechny dokumenty z úložiště se zadaným chunkingem."""
     if req.strategy and req.strategy not in cfg.CHUNK_STRATEGIES:
@@ -277,7 +300,7 @@ def document_text(name: str):
     return {"name": name, "title": doc.title, "pages": [{"page": p, "text": t} for p, t in doc.pages]}
 
 
-@app.delete("/api/documents/{name}")
+@app.delete("/api/documents/{name}", dependencies=ADMIN)
 def delete_document(name: str):
     try:
         removed = rag.delete_source(name)
@@ -417,7 +440,7 @@ def trenink_evaluate(req: TrainingEvalRequest):
         raise HTTPException(502, str(e))
 
 
-@app.post("/api/trenink/reset")
+@app.post("/api/trenink/reset", dependencies=ADMIN)
 def trenink_reset():
     """Smaže a znovu naplní index cvičiště (po změně app/trenink_data.json)."""
     try:
@@ -485,7 +508,7 @@ def eval_sets():
                                   "runner": "job" if cfg.EVAL_JOB_ID else "thread"})
 
 
-@app.post("/api/eval/sets")
+@app.post("/api/eval/sets", dependencies=ADMIN)
 async def eval_upload(file: UploadFile = File(...)):
     data = await file.read()
     if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
@@ -512,14 +535,14 @@ def eval_set(sid: str):
     return _eval_call(get)
 
 
-@app.delete("/api/eval/sets/{sid}")
+@app.delete("/api/eval/sets/{sid}", dependencies=ADMIN)
 def eval_set_delete(sid: str):
     if not _eval_call(lambda ev: ev.delete_set(sid)):
         raise HTTPException(404, "Sada nenalezena")
     return {"deleted": sid}
 
 
-@app.post("/api/eval/sets/{sid}/decompose")
+@app.post("/api/eval/sets/{sid}/decompose", dependencies=ADMIN)
 def eval_decompose(sid: str, force: bool = Query(False)):
     """Rozloží osnovu otázek na body hodnoticím modelem (jen chybějící, s force=true všechny)."""
     def run(ev):
@@ -532,7 +555,7 @@ def eval_decompose(sid: str, force: bool = Query(False)):
     return _eval_call(run)
 
 
-@app.put("/api/eval/sets/{sid}/items/{qid}")
+@app.put("/api/eval/sets/{sid}/items/{qid}", dependencies=ADMIN)
 def eval_items(sid: str, qid: str, req: EvalItemsRequest):
     """Ruční úprava bodů osnovy jedné otázky."""
     def run(ev):
@@ -608,7 +631,7 @@ def eval_run_xlsx(rid: str):
                     headers={"Content-Disposition": f"attachment; filename=evaluace_{rid}.xlsx"})
 
 
-@app.delete("/api/eval/runs/{rid}")
+@app.delete("/api/eval/runs/{rid}", dependencies=ADMIN)
 def eval_run_delete(rid: str):
     _eval_call(lambda ev: ev.delete_run(rid))
     return {"deleted": rid}
@@ -711,7 +734,8 @@ def nahled_documents(index: str, source: str | None = None, doc_type: str | None
 @app.post("/api/feedback")
 def feedback(req: FeedbackRequest, request: Request):
     # Zpětná vazba jde do logu → Log Analytics (dotaz: ContainerAppConsoleLogs_CL | where Log_s has "FEEDBACK")
-    log.info("FEEDBACK %s", json.dumps({**req.model_dump(), "user": _user(request)}, ensure_ascii=False))
+    log.info("FEEDBACK %s", json.dumps({**req.model_dump(), "user": _user(request), "user_id": auth.user_id(request)},
+                                       ensure_ascii=False))
     saved = False
     if (user := _history_user(request)) and req.conversation_id and req.turn:
         try:
@@ -725,6 +749,9 @@ def feedback(req: FeedbackRequest, request: Request):
 
 def _require_user(request: Request) -> str:
     if not (user := _history_user(request)):
+        if auth.MODE == "entra":
+            log.warning("HISTORIE chybí object ID uživatele %s (claim oid v tokenu?)", _user(request))
+            raise HTTPException(401, "Nelze určit přihlášeného uživatele (chybí object ID v tokenu Entra ID)")
         raise HTTPException(400, "Chybí identifikace prohlížeče (hlavička X-Client-Id)")
     return user
 

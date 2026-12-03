@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Evaluace – RAG chatbot</title>
+<script src="/static/role.js"></script>
 <style>
   /* Evaluace podle testovacích scénářů: sady (XLSX), spuštění, běhy, výsledky, porovnání. API: /api/eval/* */
   :root {
@@ -90,6 +91,7 @@
   <h1>Evaluace podle testovacích scénářů</h1>
   <a class="back" href="/dokumenty">Dokumenty</a>
   <a class="back" href="/">← Chat</a>
+  <a class="back" href="/.auth/logout" data-logout hidden>Odhlásit</a>
 </header>
 
 <main class="wrap">
@@ -100,7 +102,7 @@
     <p class="hint">Tabulka s otázkami (formát „ŘD testovací scénáře“: <b>#, Testovací otázka, Předpis, Co má odpověď stručně
       obsahovat</b>). Ukládá se do Blob Storage (kontejner <span class="code">evaluace</span>); sem se zobrazí i XLSX nahrané
       do <span class="code">evaluace/sady/</span> přímo v úložišti.</p>
-    <label class="drop" id="drop"><input type="file" id="file" accept=".xlsx,.xlsm,.csv">
+    <label class="drop admin-only" id="drop"><input type="file" id="file" accept=".xlsx,.xlsm,.csv">
       <span aria-hidden="true" style="font-size:20px">⇪</span><span><b>Nahrát sadu</b> – přetáhněte XLSX / CSV nebo klikněte</span></label>
     <div id="upStatus" class="hint" role="status"></div>
     <div class="tbl"><table><thead><tr><th>Sada</th><th class="num">Otázek</th><th class="hide-sm">Nahráno</th><th style="text-align:right">Akce</th></tr></thead>
@@ -110,8 +112,8 @@
   <!-- 2. Detail sady -->
   <section class="card" id="setCard" hidden aria-labelledby="hSet">
     <div class="row between"><h2 id="hSet">Sada</h2>
-      <div class="row"><button class="btn" id="decompose">Rozložit osnovu na body</button>
-        <button class="btn" id="decomposeAll" title="Znovu rozložit i otázky, které už body mají (ručně upravené zůstanou jen u tlačítka vlevo)">Znovu rozložit vše</button>
+      <div class="row"><button class="btn admin-only" id="decompose">Rozložit osnovu na body</button>
+        <button class="btn admin-only" id="decomposeAll" title="Znovu rozložit i otázky, které už body mají (ručně upravené zůstanou jen u tlačítka vlevo)">Znovu rozložit vše</button>
         <button class="btn" id="setClose">Zavřít</button></div></div>
     <div id="setWarn"></div>
     <p class="hint">Body osnovy hodnotí model u každé otázky zvlášť (ano / částečně / ne). Zkontrolujte je – klikněte na otázku
@@ -213,7 +215,7 @@ async function loadSets() {
         <td><div class="row" style="justify-content:flex-end">
           <button class="btn small" data-open-set="${esc(s.id)}">Otevřít</button>
           <button class="btn small" data-run-set="${esc(s.id)}">Spustit</button>
-          ${s.parsed ? `<button class="btn small danger" data-del-set="${esc(s.id)}">Smazat</button>` : ""}</div></td></tr>`).join("")
+          ${s.parsed ? `<button class="btn small danger admin-only" data-del-set="${esc(s.id)}">Smazat</button>` : ""}</div></td></tr>`).join("")
       : `<tr><td colspan="4" class="muted">Zatím žádná sada – nahrajte XLSX nahoře nebo stáhněte šablonu.</td></tr>`;
     const sel = $("rSet").value;
     $("rSet").innerHTML = r.sets.map(s => `<option value="${esc(s.id)}">${esc(s.filename)}${s.count ? ` (${s.count})` : ""}</option>`).join("");
@@ -263,8 +265,8 @@ function drawSet() {
         <span class="hint">${esc(q.items_source || "")}</span>` : `<span class="muted">${q.rubric ? "zatím nerozloženo" : "bez osnovy"}</span>`}</td></tr>
       <tr class="detail" data-editor="${esc(q.id)}" hidden><td></td><td colspan="4">
         <div class="hint">Osnova: ${esc(q.rubric)}</div>
-        <textarea aria-label="Body osnovy otázky ${esc(q.id)}, jeden na řádek">${esc((q.items || []).join("\n"))}</textarea>
-        <div class="row"><button class="btn small primary" data-save="${esc(q.id)}">Uložit body</button><span class="hint">Jeden bod na řádek.</span></div></td></tr>`).join("");
+        <textarea class="admin-only" aria-label="Body osnovy otázky ${esc(q.id)}, jeden na řádek">${esc((q.items || []).join("\n"))}</textarea>
+        <div class="row admin-only"><button class="btn small primary" data-save="${esc(q.id)}">Uložit body</button><span class="hint">Jeden bod na řádek.</span></div></td></tr>`).join("");
 }
 $("setRows").addEventListener("click", async e => {
   const save = e.target.closest("[data-save]")?.dataset.save;
@@ -351,7 +353,7 @@ async function loadRuns() {
         <td><div class="row" style="justify-content:flex-end"><button class="btn small" data-open-run="${esc(r.id)}">Otevřít</button>
           ${["přerušeno", "chyba"].includes(r.status) ? `<button class="btn small" data-resume="${esc(r.id)}">Pokračovat</button>` : ""}
           <a class="btn small" href="/api/eval/runs/${esc(r.id)}/xlsx">XLSX</a>
-          <button class="btn small danger" data-del-run="${esc(r.id)}">Smazat</button></div></td></tr>`;
+          <button class="btn small danger admin-only" data-del-run="${esc(r.id)}">Smazat</button></div></td></tr>`;
     }).join("") : `<tr><td colspan="8" class="muted">Zatím žádný běh.</td></tr>`;
     if (RUNS.some(r => r.status === "běží" || r.status === "čeká")) { clearTimeout(pollTimer); pollTimer = setTimeout(refresh, 3000); }
   } catch (e) { $("runs").innerHTML = `<tr><td colspan="8" style="color:var(--error)">${esc(e.message)}</td></tr>`; }
