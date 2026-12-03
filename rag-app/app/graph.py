@@ -47,6 +47,10 @@ MANUAL_BLOB = "_rag-meta/vazby.json"
 MAX_WHERE = 6                      # kolik míst výskytu si u hrany pamatovat
 # Dotaz „jen v tomto dokumentu“ (rag.build_filter(source=…)) prohledá i přílohy dokumentu a jeho rodiče
 WITH_ATTACHMENTS = os.getenv("RAG_SOURCE_ATTACHMENTS", "1").lower() not in ("0", "false", "no")
+# Kolik úryvků z příloh (samostatných souborů) přidat k výsledkům, které na přílohu odkazují (0 = vypnuto)
+ATTACH_EXTRA = int(os.getenv("RAG_EXPAND_ATTACHMENTS", "2"))
+# Poznámka o vazbách (přílohy, rodič, odkazy na neplatné předpisy) v hlavičce úryvku pro model
+GRAPH_CONTEXT = os.getenv("RAG_GRAPH_CONTEXT", "1").lower() not in ("0", "false", "no")
 
 CODE_LP = re.compile(r"(?<![A-Z0-9-])[A-Z]{2,4}-[A-Z]{2,4}-\d{2,4}[A-Z]{0,3}(?:[/_]\d{4})?(?![A-Za-z0-9])")
 CODE_YEAR = re.compile(r"(?<![A-Z0-9-])[A-ZÁČŘŠŽ]{1,4}[- ]\d{1,4}/\d{4}(?![0-9])")
@@ -345,11 +349,20 @@ def problems(g: dict) -> list[dict]:
     return out
 
 
-def related_sources(source: str) -> list[str]:
-    """Dokument + jeho přílohy + rodič (jen z cache – chat kvůli tomu graf nestaví; prázdná cache = [source])."""
+def cached() -> dict | None:
+    """Graf pro chat: jen z paměti, chat na stavbu grafu nikdy nečeká. Když graf chybí nebo je starší než
+    RAG_GRAPH_TTL (či se změnily dokumenty), vrátí se to, co v paměti je (případně None), a na pozadí
+    se postaví nový – projeví se od dalšího dotazu."""
     g = _cache.get("graph")
-    if not g:
+    if not g or time.time() - _cache["at"] > TTL:
         _warm_async()
+    return g
+
+
+def related_sources(source: str) -> list[str]:
+    """Dokument + jeho přílohy + rodič (z cache, viz cached(); bez grafu = [source])."""
+    g = cached()
+    if not g:
         return [source]
     out = [source]
     for e in g["edges"]:
@@ -360,6 +373,52 @@ def related_sources(source: str) -> list[str]:
         elif e["to"] == source and e["from"] not in out:
             out.append(e["from"])
     return out
+
+
+def attachments_of(source: str) -> list[str]:
+    """Přílohy dokumentu, které jsou samostatné soubory (z cache, viz cached())."""
+    g = cached()
+    return [e["to"] for e in g["edges"] if e["kind"] == "attachment" and e["from"] == source] if g else []
+
+
+def context_note(source: str, max_refs: int = 6) -> str:
+    """Krátká poznámka o vazbách dokumentu do hlavičky úryvku pro model (RAG_GRAPH_CONTEXT):
+    přílohy (samostatné i uvnitř dokumentu), čí je přílohou, odkazy na nahrazené / chybějící předpisy.
+    Běžné odkazy na platné předpisy se neuvádějí – model by je bez úryvků stejně neměl z čeho citovat."""
+    g = cached()
+    if not g:
+        return ""
+    nodes = {n["id"]: n for n in g["nodes"]}
+    me = nodes.get(source)
+    if not me:
+        return ""
+
+    def name(n: dict) -> str:
+        t = n.get("title") or n.get("label") or n.get("id")
+        return f"{n['code']} – {t}" if n.get("code") and n["code"] not in t else t
+
+    parts = []
+    att = [nodes[e["to"]] for e in g["edges"] if e["kind"] == "attachment" and e["from"] == source and e["to"] in nodes]
+    inner = [a for a in me.get("attachments_listed") or [] if not a.get("doc")]
+    if att or inner:
+        items = [f"{name(a)} (samostatný soubor {a['id']})" for a in att]
+        items += [f"Příloha {a['n']} – {a['name']}" + (f" (uvnitř dokumentu, od strany {a['page']})" if a.get("internal")
+                                                      else " (v indexu nenalezena)") for a in inner]
+        parts.append("přílohy: " + "; ".join(items))
+    if me.get("attachment_of") and me["attachment_of"] in nodes:
+        parts.append(f"je přílohou předpisu {name(nodes[me['attachment_of']])}")
+    bad = []
+    for e in g["edges"]:
+        if e["kind"] != "ref" or e["from"] != source:
+            continue
+        t = nodes.get(e["to"], {})
+        if t.get("kind") == "missing":
+            bad.append(f"{t['label']} (není v indexu)")
+        elif e["stale"]:
+            bad.append(f"{', '.join(e['codes'])} (platí {name(t)})")
+    if bad:
+        parts.append("odkazuje na neplatné / chybějící předpisy: " + "; ".join(bad[:max_refs]))
+    return " · ".join(parts)
 
 
 # =============================================================================

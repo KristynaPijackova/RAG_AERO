@@ -33,8 +33,10 @@ automaticky přejde na čisté hybridní vyhledávání. Režim je vidět u zdro
 | [app/chunking.py](app/chunking.py) | Extrakce textu a metadat, základní strategie (fixed, headings), náhled úseků |
 | [app/chunkers.py](app/chunkers.py) | Registr 7 strategií chunkingu (tokens, sentences, recursive, semantic, parent_child …) a obohacení úseků |
 | [app/tokens.py](app/tokens.py) | Počítání a dělení po tokenech (tiktoken) |
-| [app/docintel.py](app/docintel.py) | Volitelná extrakce přes Document Intelligence (OCR, tabulky, nadpisy z PDF) |
+| [app/cu.py](app/cu.py) | Extrakce přes Content Understanding prebuilt-layout (OCR, tabulky, nadpisy z PDF) – `RAG_EXTRACTOR=cu` |
+| [app/docintel.py](app/docintel.py) | Původní extrakce přes Document Intelligence (`RAG_EXTRACTOR=docintel`, pro srovnání) |
 | [docs/TECHNICKY_PRUVODCE.md](docs/TECHNICKY_PRUVODCE.md) | **Technický průvodce**: všechny techniky, parametry, evaluace, odkazy na MS Learn |
+| [app/zmeny.py](app/zmeny.py), [app/zmeny_api.py](app/zmeny_api.py), [static/zmeny.html](static/zmeny.html) | Změny v předpisu: detekce vyznačených změn (PDF zvýraznění/anotace, DOCX revize), kontrola a schválení správcem (`/zmeny`) |
 | [app/rag.py](app/rag.py) | Indexace, přeindexování, vyhledávání (4 režimy + filtry), odpověď |
 | [app/main.py](app/main.py) | API (viz níže) |
 | [static/index.html](static/index.html) | Frontend (bez buildu, čisté HTML + JS) |

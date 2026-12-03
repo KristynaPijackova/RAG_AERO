@@ -122,6 +122,11 @@
         <input type="file" id="file" accept=".pdf,.docx,.txt,.md"></div>
     </div>
     <div class="row">
+      <div class="field"><label for="source">Z čeho číst text (to, co uvidí indexace)</label>
+        <select id="source"><option value="auto">Uložený Markdown, jinak výchozí extrakce (jako indexace)</option></select></div>
+      <span class="note" id="sourceHint"></span>
+    </div>
+    <div class="row">
       <label class="check" title="Jedno volání chat modelu na dokument (desítky sekund). Bez něj jen rychlá kontrola pravidly – zdarma a hned.">
         <input type="checkbox" id="llm" checked> Posudek jazykovým modelem (struktura, tabulky, odkazy, návrhy úprav)</label>
     </div>
@@ -195,12 +200,25 @@ async function loadPrompt() {
   try {
     const j = await (await fetch("/api/citelnost/prompt")).json();
     DEFAULT_PROMPT = j.prompt || "";
+    $("source").innerHTML = (j.sources || []).map(s =>
+      `<option value="${esc(s.value)}">${esc(s.label)}${s.paid ? " – placené po stranách" : ""}</option>`).join("") ||
+      `<option value="auto">Výchozí</option>`;
+    const remembered = recall("citelnost.source");
+    if (remembered && [...$("source").options].some(o => o.value === remembered)) $("source").value = remembered;
+    sourceHint();
     $("outputFormat").textContent = j.output_format || "";
     $("prompt").value = recall("citelnost.prompt") || DEFAULT_PROMPT;
   } catch { $("promptState").textContent = "· nepodařilo se načíst"; }
   $("context").value = recall("citelnost.context") || "";
   promptState();
 }
+function sourceHint() {
+  const v = $("source").value;
+  $("sourceHint").textContent = v === "auto" ? "Originál se nikdy nemění – Markdown z převodu leží zvlášť v _rag-md/."
+    : v === "docintel" || v === "cu" ? "Dokument se pošle k převodu do Markdownu (OCR, tabulky, obrázky) – platí se po stranách, nic se neukládá."
+    : v === "basic" ? "Text z PDF/DOCX bez služby – zdarma, ale tabulky a nadpisy z PDF se ztrácejí." : "";
+}
+$("source").addEventListener("change", () => { store("citelnost.source", $("source").value); sourceHint(); });
 $("prompt").addEventListener("input", () => { store("citelnost.prompt", promptEdited() ? $("prompt").value : null); promptState(); });
 $("context").addEventListener("input", () => store("citelnost.context", $("context").value || null));
 $("promptReset").addEventListener("click", () => { $("prompt").value = DEFAULT_PROMPT; store("citelnost.prompt", null); promptState(); });
@@ -217,6 +235,7 @@ async function run() {
   else { $("status").className = "note err"; $("status").textContent = "Vyberte dokument nebo nahrajte soubor."; return; }
   const llm = $("llm").checked;
   fd.append("llm", llm ? "true" : "false");
+  fd.append("extractor", $("source").value || "auto");
   if (llm && promptEdited()) fd.append("prompt", $("prompt").value);
   if (llm && $("context").value.trim()) fd.append("context", $("context").value.trim());
   $("run").disabled = true;
@@ -245,7 +264,8 @@ function render() {
   html += `<section class="panel"><div class="hero"><div style="display:flex;flex-direction:column;gap:10px">
       <h2>${esc(d.document.name)}</h2>
       <p class="note">${esc(d.document.format.toUpperCase())} · ${d.document.pages || "?"} str. · ${Number(d.document.chars || 0).toLocaleString("cs-CZ")} znaků textu
-        ${d.document.tagged_pdf === false ? " · PDF bez tagů" : ""}${d.document.heading_styles != null ? ` · ${d.document.heading_styles} nadpisů se stylem` : ""}</p>
+        ${d.document.tagged_pdf === false ? " · PDF bez tagů" : ""}${d.document.heading_styles != null ? ` · ${d.document.heading_styles} nadpisů se stylem` : ""}
+        ${d.document.source ? `<br>Hodnocený text: <b>${esc(d.document.source.label)}</b>${d.document.source.engine ? ` (${esc(d.document.source.engine)})` : ""}${d.document.source.stale ? ` <span class="pill warn">ke starší verzi originálu</span>` : ""}` : ""}</p>
       ${rv ? `<p>${esc(rv.summary)}</p>` : d.llm_error ? `<p class="note err">Posudek modelem se nepodařil: ${esc(d.llm_error)}. Níže je jen rychlá kontrola pravidly.</p>`
            : `<p class="note">Posudek modelem nebyl zapnutý – níže je jen rychlá kontrola pravidly.</p>`}
       ${rv && rv.strengths.length ? `<div><span class="lbl">Co je dobře</span><ul class="plain strengths">${rv.strengths.map(s => `<li>${esc(s)}</li>`).join("")}</ul></div>` : ""}
@@ -317,6 +337,10 @@ function render() {
         return `<dt>${esc(d.card_labels[k] || k)}</dt><dd class="${v ? "" : "missing"}">${v ? esc(v) : "nenalezeno"}</dd>`; }).join("")}
         <dt>Zkratky</dt><dd>${Object.keys(d.card.abbreviations || {}).length ? esc(Object.entries(d.card.abbreviations).slice(0, 30).map(([a, m]) => `${a} = ${m}`).join("; ")) : "<span class='note'>žádné</span>"}</dd>
       </dl><p class="note" style="margin-top:8px">Pravidlová extrakce (regulární výrazy). Při indexaci kartu ještě doplňuje model.</p></details>` : ""}
+    ${d.text ? `<details><summary>Text tak, jak ho vidí AI (${esc(d.document.source?.label || "")})</summary>
+      <p class="note" style="margin:8px 0">Tohle dostane dělení na úseky a model. Co tu chybí nebo je rozházené (tabulka, obrázek, nadpis), s tím AI nepracuje.
+        U Markdownu z Document Intelligence / Content Understanding jsou tabulky jako HTML a obrázky jako &lt;figure&gt;.</p>
+      <pre class="example" style="white-space:pre-wrap;max-height:60vh;overflow:auto">${esc(d.text)}</pre></details>` : ""}
   </section>`;
 
   out.innerHTML = html;

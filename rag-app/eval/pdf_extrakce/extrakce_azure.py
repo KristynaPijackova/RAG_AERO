@@ -29,7 +29,7 @@ from pathlib import Path
 
 import requests
 
-from spolecne import crop_pdf_region, list_pdfs, write_json
+from spolecne import http, crop_pdf_region, list_pdfs, write_json
 
 log = logging.getLogger("azure_extrakce")
 
@@ -57,7 +57,7 @@ def analyze(data: bytes) -> tuple[dict, str]:
     """Spustí analýzu, počká na výsledek. Vrací (analyzeResult, resultId)."""
     url = (f"{ENDPOINT}/documentintelligence/documentModels/{MODEL}:analyze"
            f"?api-version={API_VERSION}&outputContentFormat=markdown&output=figures")
-    r = requests.post(url, data=data, timeout=180,
+    r = http().post(url, data=data, timeout=180,
                       headers={**_headers(), "Content-Type": "application/octet-stream"})
     if r.status_code != 202:
         raise RuntimeError(f"Analyze HTTP {r.status_code}: {r.text[:500]}")
@@ -69,7 +69,7 @@ def analyze(data: bytes) -> tuple[dict, str]:
     while time.time() < deadline:
         time.sleep(wait)
         wait = min(wait * 1.5, 5)
-        g = requests.get(op_url, headers=_headers(), timeout=60)
+        g = http().get(op_url, headers=_headers(), timeout=60)
         if g.status_code == 429:
             time.sleep(int(g.headers.get("Retry-After", "5")))
             continue
@@ -85,7 +85,7 @@ def analyze(data: bytes) -> tuple[dict, str]:
 def download_figure(result_id: str, figure_id: str) -> bytes | None:
     url = (f"{ENDPOINT}/documentintelligence/documentModels/{MODEL}/analyzeResults/"
            f"{result_id}/figures/{figure_id}?api-version={API_VERSION}")
-    r = requests.get(url, headers=_headers(), timeout=60)
+    r = http().get(url, headers=_headers(), timeout=60)
     return r.content if r.ok else None
 
 

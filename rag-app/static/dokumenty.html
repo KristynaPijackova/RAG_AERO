@@ -105,9 +105,12 @@
 <header class="top">
   <div class="logo" aria-hidden="true">LP</div>
   <h1>Dokumenty</h1>
+  <a class="back admin-only" href="/sharepoint">SharePoint zdroje</a>
   <a class="back" href="/citelnost">Čitelnost předpisů</a>
+  <a class="back" href="/zmeny">Změny v předpisu</a>
   <a class="back" href="/vazby">Vazby předpisů</a>
   <a class="back" href="/evaluace">Evaluace</a>
+  <a class="back" href="/statistiky">Statistiky</a>
   <a class="back" href="/">← Zpět do chatu</a>
   <a class="back" href="/auth/logout" data-logout hidden>Odhlásit</a>
 </header>
@@ -315,6 +318,7 @@ function drawDocs() {
         <a class="act" href="/?scope=${enc(d.name)}" title="Otevřít chat, který hledá jen v tomto dokumentu">🔎 Ptát se</a>
         <a class="act" href="/chunking?file=${enc(d.name)}" title="Porovnat strategie chunkingu na tomto dokumentu">✂ Chunking</a>
         <a class="act" href="/citelnost?file=${enc(d.name)}" title="Zpětná vazba autorovi: jak dokument upravit, aby s ním AI lépe pracovala">🧾 Čitelnost</a>
+        <a class="act" href="/zmeny?file=${enc(d.name)}" title="Najít vyznačené změny v této verzi a poslat je ke schválení">✎ Změny</a>
         <button type="button" class="act del admin-only" data-del="${esc(d.name)}">Smazat</button>
       </div></td></tr>${OPEN === d.name ? detailRow(DOCS.find(x => x.name === d.name) || d) : ""}`).join("")
     : `<tr><td colspan="3" class="empty">${DOCS.length ? "Žádný dokument neodpovídá hledání." : "Zatím žádné dokumenty."}</td></tr>`;

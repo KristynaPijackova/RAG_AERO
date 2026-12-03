@@ -12,6 +12,7 @@ parametry v `config.py`. Každou funkci jde volat samostatně (viz `scripts/`):
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import logging
@@ -31,7 +32,7 @@ from .sync import version_value
 log = logging.getLogger("rag")
 
 NO_DOCS = "Zatím není nahraný žádný dokument. Nahrajte prosím nejdřív PDF/DOCX vlevo."
-SELECT = "id,title,source,page,chunk,content,doc_type,date,context,parent,doc_code,doc_owner,valid_from,is_card"
+SELECT = "id,title,source,page,chunk,content,doc_type,date,context,parent,doc_code,doc_owner,valid_from,is_card,is_changes,changes_approved_at,changes_verified"
 CARD_SELECT = "id,title,source,doc_type,date,doc_code,doc_owner,doc_keywords,valid_from,doc_meta,content"
 
 # Zpětná kompatibilita: dříve se odsud importovaly konstanty
@@ -138,6 +139,8 @@ def ingest(filename: str, data: bytes, content_type: str, *, strategy: str | Non
         version = az.upload_blob(filename, data, content_type, {"doctype": doc.doc_type} if doc.doc_type else None) or version
     removed = delete_source(filename)
     index_chunks(doc, chunks, version)
+    from . import zmeny_rag                       # změny v předpisu: detekce / záznam změn této verze do indexu
+    zmeny_rag.on_ingest(filename, data, hashlib.sha1(data).hexdigest())
     return {"file": filename, "pages": len(doc.pages), "chunks": len(chunks) - (1 if card else 0),
             "replaced_chunks": removed, "doc_type": doc.doc_type, "strategy": strategy or cfg.CHUNK_STRATEGY,
             "enrich": enrich_mode or cfg.ENRICH, "card": bool(card), "title": doc.title,
@@ -154,7 +157,7 @@ def reindex_all(*, strategy: str | None = None, size: int | None = None, overlap
     ensure_index()
     results = []
     from .chunking import SUPPORTED
-    from .docintel import IMAGE_TYPES
+    from .cu import IMAGE_TYPES
     for item in az.list_blob_items():
         name = item["name"]
         if not name.lower().endswith(SUPPORTED + IMAGE_TYPES):
@@ -178,7 +181,7 @@ def list_documents(with_meta: bool = True) -> list[dict]:
     if not az.index_exists():
         return []
     _ensure_schema_once()
-    res = az.search({"search": "*", "top": 0, "filter": "is_card ne true", "facets": ["source,count:1000"]})
+    res = az.search({"search": "*", "top": 0, "filter": "is_card ne true and is_changes ne true", "facets": ["source,count:1000"]})
     facets = res.get("@search.facets", {}).get("source", [])
     docs = {f["value"]: {"name": f["value"], "chunks": f["count"]} for f in facets}
     if with_meta:
@@ -666,6 +669,45 @@ def expand_references(hits: list[dict], max_extra: int | None = None) -> list[di
     return hits + extra
 
 
+_MENTIONS_ATTACHMENT = re.compile(r"(?i)\bp[řr][íi]lo[hz]")
+
+
+def expand_attachments(query: str, hits: list[dict], params: dict, max_extra: int | None = None) -> tuple[list[dict], int]:
+    """K výsledkům, které zmiňují přílohu („postupujte podle přílohy č. 2“), přidá nejlepší úryvky z příloh
+    jejich předpisu, pokud jsou přílohy samostatné soubory (graf vazeb, app/graph.py) a mezi výsledky ještě nejsou.
+    Jeden dotaz navíc, nejvýš `max_extra` úryvků (RAG_EXPAND_ATTACHMENTS), na konec seznamu s příznakem `@explore`.
+    Bez grafu v paměti se nic nepřidá (graf se postaví na pozadí)."""
+    from . import graph
+    max_extra = graph.ATTACH_EXTRA if max_extra is None else max_extra
+    if max_extra <= 0 or not hits:
+        return hits, 0
+    have = {h["source"] for h in hits}
+    targets: dict[str, int] = {}                              # příloha → číslo výsledku, který na ni vede
+    for i, h in enumerate(hits, 1):
+        if h.get("is_card") or not _MENTIONS_ATTACHMENT.search(_context_text(h)):
+            continue
+        for s in graph.attachments_of(h["source"]):
+            if s not in have and "|" not in s:
+                targets.setdefault(s, i)
+    if not targets:
+        return hits, 0
+    flt = f"search.in(source, '{'|'.join(_quote(s) for s in targets)}', '|') and is_card ne true"
+    try:
+        found, _ = search(query, **{**params, "top_k": max_extra, "filter": flt})
+    except az.AzureError as e:
+        log.warning("Úryvky z příloh se nepodařilo dohledat: %s", e)
+        return hits, 0
+    ids = {h["id"] for h in hits}
+    extra = []
+    for h in found[:max_extra]:
+        if h["id"] in ids or h["source"] not in targets:
+            continue
+        n = targets[h["source"]]
+        label = hits[n - 1].get("doc_code") or hits[n - 1]["source"]
+        extra.append({**h, "@explore": f"příloha předpisu {label} – výsledek [{n}] na přílohu odkazuje"})
+    return hits + extra, len(extra)
+
+
 def expand_neighbors(hits: list[dict], n: int | None = None, top: int | None = None) -> list[dict]:
     """Ke každému z prvních `top` úseků přidá `n` předchozích a `n` následujících úseků téhož dokumentu
     a seřadí je kolem něj (předchozí → nalezený → následující), aby model četl souvislý text.
@@ -685,7 +727,7 @@ def expand_neighbors(hits: list[dict], n: int | None = None, top: int | None = N
     wanted: dict[str, tuple[int, int]] = {}            # id souseda → (pořadí nalezeného úseku, posun)
     have = {h["id"] for h in hits}
     for rank, h in enumerate(hits[:top]):
-        if h.get("chunk") is None or h.get("is_card"):
+        if h.get("chunk") is None or h.get("is_card") or h.get("is_changes"):
             continue
         for off in [*range(-n, 0), *range(1, n + 1)]:
             nid = _doc_key(h["source"], h["chunk"] + off)
@@ -867,7 +909,8 @@ def doc_scan(question: str, source: str, *, min_score: int | None = None,
     title = chunks[0].get("title") or source
     try:
         with ThreadPoolExecutor(max_workers=max(1, min(cfg.DOC_SCAN_PARALLEL, len(batches)))) as pool:
-            parts = list(pool.map(lambda b: _scan_batch(question, b, title), batches))
+            ctx = contextvars.copy_context()         # počítadlo tokenů platí i ve vláknech (každé vlastní kopie)
+            parts = list(pool.map(lambda b: ctx.copy().run(_scan_batch, question, b, title), batches))
     except Exception as e:
         log.warning("Průchod dokumentem %s selhal, používám vyhledávání: %s", source, e)
         info.update(status="error", reason=f"extrakce selhala: {str(e)[:200]}")
@@ -958,7 +1001,7 @@ def _walk(hits: list[dict], anchors: dict[int, set[str]], steps: int, limit: int
     before: dict[int, list[dict]] = {}
     after: dict[int, list[dict]] = {}
     frontier = {(r, d): hits[r] for r, dirs in anchors.items() for d in dirs
-                if hits[r].get("chunk") is not None and not hits[r].get("is_card")}
+                if hits[r].get("chunk") is not None and not hits[r].get("is_card") and not hits[r].get("is_changes")}
     added = 0
     for _ in range(steps):
         want: dict[str, tuple[int, str]] = {}
@@ -1071,7 +1114,7 @@ def explore(question: str, hits: list[dict], mode: str | None = None) -> tuple[l
             rnd["added"] += n
             info["added"] += n
         sources = list(dict.fromkeys(hits[r]["source"] for r in j["jinde"]
-                                     if r < len(hits) and not hits[r].get("is_card")))
+                                     if r < len(hits) and not hits[r].get("is_card") and not hits[r].get("is_changes")))
         for src in sources[:cfg.EXPLORE_MAX_DOCS]:
             left = budget - info["added"]
             if left <= 0:
@@ -1112,7 +1155,8 @@ def _context_text(h: dict) -> str:
 
 def context_block(hits: list[dict]) -> str:
     """Očíslované úryvky tak, jak je dostane model. Stejný text (stejná nadřazená sekce) jen jednou."""
-    blocks, seen = [], set()
+    from . import graph
+    blocks, seen, noted = [], set(), set()
     for i, h in enumerate(hits, 1):
         text = _context_text(h)
         key = hashlib.sha1(text.encode()).hexdigest()
@@ -1120,9 +1164,17 @@ def context_block(hits: list[dict]) -> str:
             continue
         seen.add(key)
         code = f", předpis {h['doc_code']}" if h.get("doc_code") else ""
-        where = "karta dokumentu" if h.get("is_card") else f"strana {h['page']}"
+        where = ("karta dokumentu" if h.get("is_card") else
+                 ("schválený přehled změn oproti předchozí verzi" if h.get("changes_verified")
+                  else "NEOVĚŘENÝ přehled změn (automaticky z vyznačení v dokumentu)") if h.get("is_changes")
+                 else f"strana {h['page']}")
         warn = f" – ⚠ {validity.label(h['@validity'])}" if h.get("@validity") else ""
-        blocks.append(f"[{i}] (zdroj: {h['source']}{code}, {where}{warn})\n{text}")
+        note = ""
+        if graph.GRAPH_CONTEXT and h["source"] not in noted:       # vazby dokumentu jen u jeho prvního úryvku
+            noted.add(h["source"])
+            if links := graph.context_note(h["source"]):
+                note = f"\n(vazby dokumentu: {links})"
+        blocks.append(f"[{i}] (zdroj: {h['source']}{code}, {where}{warn}){note}\n{text}")
     return "\n\n".join(blocks) or "(žádné relevantní úryvky nebyly nalezeny)"
 
 
@@ -1158,6 +1210,8 @@ def citations(hits: list[dict], snippet_chars: int = 400) -> list[dict]:
     return [
         {"n": i, "source": h["source"], "page": h["page"], "doc_type": h.get("doc_type"),
          "code": h.get("doc_code"), "title": h.get("title"), "card": bool(h.get("is_card")),
+         "changes": bool(h.get("is_changes")),   # záznam změn předpisu (app/zmeny_rag.py)
+         "changes_verified": bool(h.get("changes_verified")) if h.get("is_changes") else None,
          "snippet": h["content"][:snippet_chars] + ("…" if len(h["content"]) > snippet_chars else ""),
          "text": h["content"],          # celý úsek – náhled dokumentu podle něj zvýrazní místo v originálu
          "score": h.get("@search.rerankerScore") or h.get("@search.score"), "llm_score": h.get("@llm_score"),
@@ -1188,6 +1242,11 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
     explore_mode: off | cut | llm – dohledání okolí useknutých úseků a (llm) chybějící části správného
              dokumentu, viz explore(). Po průchodu celým dokumentem jen „cut“ (model už četl všechno).
     """
+    # Otázka na změny („Co se změnilo v dokumentu o parkování?“) → schválený záznam změn (app/zmeny_rag.py)
+    from . import zmeny_rag
+    routed = zmeny_rag.route(question, history, source=source, filter=filter, info=info)
+    if routed is not None:
+        return routed
     explore_mode = explore_mode or cfg.EXPLORE
     if explore_mode not in cfg.EXPLORE_MODES:
         raise ValueError(f"Neznámý režim dohledání okolí: {explore_mode}")
@@ -1243,6 +1302,7 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
             hits, used = llm_rerank(question, hits, top_k), f"{used} + LLM rerank ({fetch_k}→{top_k})"
         hits, used = _explore(question, hits, used)
         hits, used = _post_process(hits, used, expand, neighbors)
+        hits, used = _with_attachments(question, hits, used, params, filter)
         return hits, used + scan_note, queries
     if interp is None:
         interp = interpret_question(question, history, rewrite)
@@ -1269,7 +1329,16 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
     xq = query if interp["follow_up"] and interp["method"].startswith("model") else question
     hits, used = _explore(xq, hits, used)
     hits, used = _post_process(hits, used, expand, neighbors)
+    hits, used = _with_attachments(query, hits, used, params, filter)
     return hits, used, [query]
+
+
+def _with_attachments(query: str, hits: list[dict], used: str, params: dict, filter: str | None) -> tuple[list[dict], str]:
+    """expand_attachments() – ne při dotazu na jeden dokument, tam filtr přílohy už zahrnuje (build_filter)."""
+    if _source_scoped(filter):
+        return hits, used
+    hits, n = expand_attachments(query, hits, params)
+    return hits, (f"{used} + přílohy ({n})" if n else used)
 
 
 def _debug(messages: list[dict], hits: list[dict], filter: str | None, queries: list[str]) -> dict:
@@ -1430,7 +1499,9 @@ def _start_followups(question: str, hits: list[dict], n: int | None) -> tuple[th
     n = cfg.FOLLOWUPS if n is None else n
     if n <= 0 or not hits:
         return None, box
-    t = threading.Thread(target=lambda: box.update(items=suggest_followups(question, hits, n)), daemon=True)
+    ctx = contextvars.copy_context()                 # počítadlo tokenů (az.usage_meter) platí i ve vlákně
+    t = threading.Thread(target=lambda: ctx.run(lambda: box.update(items=suggest_followups(question, hits, n))),
+                         daemon=True)
     t.start()
     return t, box
 

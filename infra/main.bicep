@@ -71,6 +71,15 @@ param entraClientSecret string = ''
 @description('Název secretu v Key Vaultu s client secretem app registrace (doporučeno místo entraClientSecret).')
 #disable-next-line secure-secrets-in-params // je to jen název secretu, ne hodnota
 param entraClientSecretKvName string = ''
+@description('SharePoint scraper: client ID app registrace (Graph Sites.Selected). Prázdné = vypnuto.')
+param spClientId string = ''
+@description('SharePoint scraper: tenant ID. Prázdné = tenant nasazení.')
+param spTenantId string = ''
+@secure()
+param spClientSecret string = ''
+@description('SharePoint scraper: název secretu v Key Vaultu s client secretem (doporučeno místo spClientSecret).')
+#disable-next-line secure-secrets-in-params // je to jen název secretu, ne hodnota
+param spClientSecretKvName string = ''
 @description('Role Admin: názvy app rolí nebo object ID skupin z tokenu, oddělené čárkou.')
 param authAdmin string = 'Admin'
 @description('Role Uživatel (vše kromě změn indexu): názvy app rolí nebo object ID skupin.')
@@ -219,6 +228,10 @@ module app 'modules/app.bicep' = {
     authAdminKvName: authAdminKvName
     authUserKvName: authUserKvName
     allowedIpRanges: allowedIpRanges
+    spClientId: spClientId
+    spTenantId: spTenantId
+    spClientSecret: spClientSecret
+    spClientSecretKvName: spClientSecretKvName
   }
 }
 

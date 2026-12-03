@@ -8,7 +8,7 @@ Pracovní postup pro každou změnu: **změnit jednu věc → přeindexovat (jen
 
 ```
 dokument ─► extrakce ─► chunking ─► obohacení ─► embedding ─► index (AI Search)
-            docintel.py  chunkers.py  chunkers.enrich  azure_clients  rag.index_chunks
+            cu.py        chunkers.py  chunkers.enrich  azure_clients  rag.index_chunks
 
 otázka ─► přeformulování ─► vyhledávání ─► práh / parent ─► prompt ─► odpověď ─► evaluace
           rag.rewrite_query  rag.search      rag.build_messages   prompts/system.md   eval/run_eval.py
@@ -19,17 +19,33 @@ https://learn.microsoft.com/azure/architecture/ai-ml/guide/rag/rag-solution-desi
 
 ---
 
-## 1. Extrakce textu (`app/chunking.py`, `app/docintel.py`)
+## 1. Extrakce textu (`app/chunking.py`, `app/cu.py`, `app/docintel.py`)
 
 | Režim (`RAG_EXTRACTOR`) | Co dělá | Kdy |
 |---|---|---|
 | `basic` | pypdf (PDF), python-docx (DOCX vč. tabulek, nadpisy → `#`) | textové dokumenty, zdarma |
-| `auto` (výchozí) | `basic`; pokud PDF nemá textovou vrstvu (sken) → Document Intelligence | smíšený obsah |
-| `docintel` | vše přes Document Intelligence Layout → Markdown | skeny, složité tabulky, nadpisy v PDF |
+| `auto` (výchozí) | `basic`; sken (PDF bez textové vrstvy) a obrázky → Content Understanding (není-li nastavený, Document Intelligence) | smíšený obsah |
+| `cu` | PDF, DOCX a obrázky přes Content Understanding `prebuilt-layout` → Markdown | složité tabulky, nadpisy v PDF, skeny – **doporučeno** |
+| `docintel` | totéž přes Document Intelligence Layout (původní varianta, ponechaná pro srovnání) | – |
 
-Document Intelligence **zatím není v infrastruktuře**. Postup zapnutí je v hlavičce `app/docintel.py`:
-prostředek s private endpointem, role „Cognitive Services User“, env `AZURE_DOCINTEL_ENDPOINT`.
-Bez něj vše funguje jako dřív.
+**Proč CU místo DI** (porovnání na 13 dokumentech vč. směrnice LP, `eval/pdf_extrakce/Verdikt_DI_vs_CU.md`):
+DI rozbil matici RACI ve směrnici LP (role ve špatných sloupcích) a šipky ↑/↓ přepsal na „1 … v“; CU tabulky
+převedl správně a stojí polovinu (4,56 € vs. 9,12 € / 1 000 stran, DOCX ~0,01 €). Zpracování v EU
+(`processingLocation=dataZone`).
+
+Úpravy výstupu CU v `app/cu.py`:
+- strany se dělí podle `pages[].spans`, ne podle `<!-- PageBreak -->` (CU značku vynechá, když tabulka přetéká
+  přes stranu); tabulka přes dvě strany zůstane celá na straně, kde začíná → citace ukazují správnou stranu,
+- záhlaví, zápatí a čísla stran (`<!-- PageHeader: … -->`) pryč, obrázky `![text](figures/…)` → jen jejich
+  text (loga a ikony bez textu zmizí).
+
+Prostředek: Foundry (AIServices) `infra/modules/docai.bicep` – jeden endpoint pro CU i DI, private endpoint,
+jen Entra ID. Nasazení `./deploy-docai.ps1` (nastaví i env Container App `AZURE_CU_ENDPOINT` a
+`AZURE_DOCINTEL_ENDPOINT`). Identita aplikace má roli „Cognitive Services Content Understanding Reader“ (+ „User“
+pro DI). Bez endpointu aplikace funguje jako dřív (`basic`).
+
+📖 CU prebuilt analyzátory: https://learn.microsoft.com/azure/ai-services/content-understanding/concepts/prebuilt-analyzers
+📖 CU Markdown: https://learn.microsoft.com/azure/ai-services/content-understanding/document/markdown
 
 📖 Layout model: https://learn.microsoft.com/azure/ai-services/document-intelligence/prebuilt/layout
 📖 Markdown výstup: https://learn.microsoft.com/azure/ai-services/document-intelligence/concept/markdown-elements
@@ -150,6 +166,95 @@ dokumentech různý význam. Použití (každé jde vypnout):
 
 Zkratky jde opravit a doplnit ručně v kartě dokumentu (řádky `ZKRATKA = význam`); ruční význam má přednost.
 
+### 3b. Strojová čitelnost předpisů – zpětná vazba autorům (`app/citelnost.py`, stránka `/citelnost`)
+
+Kvalita odpovědí nezávisí jen na chunkingu a vyhledávání, ale i na tom, jak je předpis napsaný. Stránka
+**Čitelnost předpisů** dává autorovi předpisu konkrétní zpětnou vazbu, jak dokument upravit, aby s ním AI
+(i člověk) pracovala spolehlivě. Dokument jde vybrat z úložiště, nebo nahrát rozpracovanou verzi – **nic se
+neukládá ani nezapisuje do indexu**. Smí obě role (Admin i Uživatel). Ze stránky Dokumenty vede na kontrolu
+tlačítko 🧾 Čitelnost (`/citelnost?file=<název>` kontrolu rovnou spustí).
+
+Hodnotí se **text, který uvidí indexace**, a stejné rozpoznání osnovy (`chunkers.parse_structure`), takže autor
+vidí, co z dokumentu opravdu „vidí“ AI. Zdroj textu se volí na stránce (pole *Z čeho číst text*, parametr `extractor`):
+
+| Zdroj | Co se hodnotí |
+|---|---|
+| `auto` (výchozí) | uložený Markdown `_rag-md/<název>.md`, když existuje, jinak výchozí extrakce aplikace (`RAG_EXTRACTOR`) |
+| `stored` | jen uložený Markdown (chyba, když není) |
+| `basic` | pypdf / python-docx – zdarma, z PDF bez nadpisů a tabulek |
+| `cu` | Content Understanding `prebuilt-layout` → Markdown (jen s `AZURE_CU_ENDPOINT`; placené po stranách, výsledek se neukládá) |
+| `docintel` | Document Intelligence `prebuilt-layout` → Markdown (jen s `AZURE_DOCINTEL_ENDPOINT`; placené po stranách, výsledek se neukládá) |
+
+**Originál se nikdy nepřepisuje.** Markdown z převodu (DI / CU) leží zvlášť jako `_rag-md/<název>.md`
+(stejně jako karty v `_rag-meta/`); kontrola ho jen čte. Když vedle leží `_rag-md/<název>.json` s otiskem
+originálu (`{"sha": "<sha1 originálu>", "engine": "docintel|cu"}`), kontrola pozná, že Markdown patří ke starší
+verzi originálu. Převod a ukládání do `_rag-md/` (a to, aby ho synchronizace přeskakovala a indexace použila
+místo extrakce) řeší převod dokumentů, ne tato stránka. Stránka ukazuje i **text tak, jak ho vidí AI**
+(rozbalovací náhled pod výsledky).
+
+Pro Markdown z DI / CU (nebo nahraný `.md`) jsou navíc kontroly toho, co po převodu zbylo: HTML tabulky se
+sloučenými buňkami (`rowspan`/`colspan`), bez záhlaví (`<th>`), vnořené a široké; obrázky (`<figure>`, `![]()`),
+ze kterých nezbyl text, jen útržky popisků, nebo které popsal model (CU `documentSearch` – popis, Mermaid);
+přeskočené úrovně nadpisů; číslo / verze / účinnost jen v `<!-- PageHeader -->` / `<!-- PageFooter -->`.
+Když stejnou věc našla kontrola originálu DOCX, má přednost (je přesnější).
+
+Kontrola má dvě části:
+
+1. **Posudek jazykovým modelem** (hlavní výstup, 1 volání chat modelu na dokument, obvykle 30–90 s).
+   Model dostane rozpoznanou osnovu, nálezy pravidel a text dokumentu (prvních `RAG_READABILITY_CHARS`
+   = 60 000 znaků) a vrátí:
+   - shrnutí, hodnocení 1–5 a silné stránky,
+   - doporučení podle oblasti (struktura a členění, tabulky a výčty, odkazy, pojmy a zkratky, jednoznačnost
+     pravidel, úvodní strana a platnost) – s prioritou, umístěním, citací, zdůvodněním a **ukázkou úpravy**
+     (přepsaný text, přestavěná tabulka v Markdownu, nový nadpis; chybějící údaje jako `[doplnit]`).
+     U citace stránka ukáže ✓, když se v textu opravdu našla, jinak ⚠ (model ji mohl přeformulovat),
+   - **navrženou osnovu** vedle osnovy, kterou teď rozpozná dělení na úseky,
+   - otázky, na které dokument neodpovídá jednoznačně (zaměstnanec by dostal nejistou odpověď).
+2. **Rychlá kontrola pravidly** (zdarma, bez modelu, skóre 0–100) – mimo jiné:
+
+   | Oblast | Co se hledá |
+   |---|---|
+   | Text a extrakce | PDF bez textové vrstvy (sken), strany bez textu, dělení slov na konci řádků, nečitelné znaky, text v textových polích DOCX |
+   | Úvodní strana | chybí číslo, název, účinnost, účel, rozsah, garant, schválil, verze (`doc_meta.extract_rules`); není uvedeno, co předpis ruší; údaje jen v záhlaví/zápatí stránky (indexace je nečte) |
+   | Struktura | nadpisy bez stylu Nadpis (jen tučně), dokument bez rozpoznaných článků, dlouhé části bez členění, díry v číslování článků, stejně pojmenované nadpisy, odkazy na čl./§/přílohu, která v dokumentu není |
+   | Jazyk | „viz výše / níže uvedený“, části začínající „Tento / Tato…“, zkratky bez vysvětlení, věty nad 50 slov, relativní data („letos“, „v současné době“), neurčité formulace („zpravidla“, „příslušný vedoucí“, „apod.“) |
+   | Tabulky a obrázky | sloučené buňky, vnořené a velmi široké tabulky, obrázky bez alternativního textu |
+   | Formát | PDF bez tagů, nepřijaté revize (sledované změny) |
+
+   Nálezy pravidel dostane model jako podklad. Pravidla se mohou splést – jsou to upozornění, ne verdikt.
+
+**Úprava pokynů pro model.** Na stránce je vidět celý systémový prompt (rozbalovací „Pokyny pro model“) a jde ho
+upravit; vedle je pole **Doplňující kontext** (např. cílový čtenář, typ dokumentu, interní konvence a zkratky).
+Úpravy platí jen pro kontroly v daném prohlížeči (localStorage), na server se posílají jen s požadavkem a nikam
+se neukládají. Systémový prompt se skládá ze tří částí: pokyny (výchozí `citelnost.LLM_PROMPT`, nebo upravené
+uživatelem, max. 20 000 znaků) + doplňující kontext (max. 8 000 znaků) + pevný formát odpovědi
+(`citelnost.OUTPUT_FORMAT`, JSON – upravit nejde, podle něj se odpověď zobrazuje). Uživatelská zpráva obsahuje
+osnovu, nálezy pravidel a text dokumentu.
+
+Výsledek jde stáhnout jako Markdown (⇩ Stáhnout zprávu) a poslat autorovi. Do logu se zapisuje řádek
+`CITELNOST` (soubor, skóre, zdroj textu, zda byl použit model / upravený prompt / kontext) – bez textu dokumentu a promptu.
+
+| Kde | Co |
+|---|---|
+| `GET /citelnost` | stránka |
+| `POST /api/citelnost` | formulář: `blob` (název v úložišti) nebo `file`; `llm` (výchozí `true`, `false` = jen pravidla); `extractor` (výchozí `auto`); volitelně `prompt`, `context` |
+| `GET /api/citelnost/prompt` | výchozí pokyny, pevný formát odpovědi a dostupné zdroje textu |
+| `RAG_READABILITY_CHARS` | kolik znaků textu dostane model (výchozí 60 000) |
+
+Lokálně bez Azure (jen pravidla):
+
+```python
+from app import citelnost
+r = citelnost.analyze("smernice.docx", open("smernice.docx", "rb").read(), llm=False)
+r["score"], [f["title"] for f in r["findings"]]
+```
+
+**Neověřeno** proti skutečnému Azure OpenAI – pokyny pro model je potřeba vyladit na skutečných předpisech.
+
+📖 Příprava dokumentů pro RAG: https://learn.microsoft.com/azure/architecture/ai-ml/guide/rag/rag-preparation-phase
+📖 Přístupné PDF z Wordu (tagy, alternativní text):
+https://support.microsoft.com/office/create-accessible-pdfs-064625e0-56ea-4e16-ad71-3aa33bb4b7ed
+
 ## 4. Vyhledávání (`app/rag.py`)
 
 | Parametr | Frontend | Skript | Env | Co dělá |
@@ -244,6 +349,30 @@ pokud konfigurace nemá `restore`. Nespouštějte ho během dema.
 📖 Evaluace RAG end-to-end: https://learn.microsoft.com/azure/architecture/ai-ml/guide/rag/rag-llm-evaluation-phase
 📖 RAG evaluátory (Groundedness, Relevance, Retrieval, Document Retrieval): https://learn.microsoft.com/azure/foundry/concepts/evaluation-evaluators/rag-evaluators
 📖 Azure AI Evaluation SDK lokálně: https://learn.microsoft.com/azure/foundry-classic/how-to/develop/evaluate-sdk
+
+### Statistiky využívání a provozní dashboard (`/statistiky`, `app/statistiky.py`)
+
+Počítá se z historie konverzací (Cosmos DB), anonymně – bez jmen uživatelů.
+
+- **Uživatel** vidí jen souhrn: počty dotazů, aktivních uživatelů a konverzací, spokojenost 👍/👎, aktivitu po dnech
+  a hodinách, nejčastěji citované dokumenty a svou vlastní aktivitu.
+- **Admin** navíc: provoz (latence – medián a 95. percentil, čas do prvního textu, tokeny a odhad ceny podle modelu,
+  podíl „nevím“ a 👎 po dnech), nejčastější témata (shlukování otázek), seznam 👎 s důvody, otázky „nevím“ / bez
+  zdrojů / s problémem při kontrole, opakované otázky, dokumenty u špatných odpovědí, uživatele očíslované podle aktivity.
+
+Ke každé odpovědi se ukládá `usage` (tokeny podle nasazení modelu + `cost_usd`), `timing` (`search_ms`, `first_ms`,
+`total_ms`) a `no_answer`. Starší záznamy je nemají – stránka ukazuje, z kolika dotazů jsou čísla spočítaná.
+
+- **Cena** = tokeny × ceník (USD za 1M tokenů) × kurz USD/Kč, počítá se až při zobrazení (`app/cenik.py`), takže
+  úprava ceníku platí i zpětně. Ceník upravuje **jen Admin** přímo na stránce (Provoz → „Upravit ceník“); uloží se do
+  Blob Storage (`nastaveni/cenik.json` v kontejneru `RAG_SETTINGS_CONTAINER`, výchozí kontejner evaluace) a ostatní
+  repliky ho načtou do minuty. Platnost: výchozí hodnoty `config.DEFAULT_PRICES` (orientační) < proměnná `RAG_PRICES`,
+  např. `{"gpt-5.1": [1.25, 10]}` < ceník z aplikace. Kurz: `RAG_USD_CZK` (výchozí 23), v aplikaci lze přepsat.
+  „Vrátit vše na výchozí“ úpravy z aplikace zahodí.
+- **„Nevím“** = odpověď bez zdrojů, nebo začátek odpovědi přiznává, že informace v úryvcích není
+  (`history.is_no_answer`, regulární výraz – heuristika, ne klasifikace modelem).
+- **Témata** se počítají na vyžádání tlačítkem: embeddingy otázek (256 dimenzí), k-means, názvy shluků od malého modelu
+  (`AZURE_OPENAI_REWRITE_DEPLOYMENT`). Výsledek se drží v paměti aplikace, po restartu je potřeba spočítat znovu.
 
 ## 7. Alternativa: indexer nad Blob Storage („Search over Azure Blob Storage content“)
 

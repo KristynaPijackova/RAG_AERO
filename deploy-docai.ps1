@@ -8,8 +8,8 @@
   1. Náhled změn (what-if) šablony infra/docai.bicep
   2. Nasazení: AIServices účet (jen Entra ID, private endpoint, veřejně jen z IP allowlistu),
      deploymenty gpt-4.1-mini + text-embedding-3-large (DataZoneStandard = EU) pro CU documentSearch,
-     role Cognitive Services User pro identitu aplikace a skupinu vývojářů
-  3. (volitelně -AssignMe) role Cognitive Services User pro přihlášeného uživatele (skripty z notebooku)
+     role pro identitu aplikace (Cognitive Services User, CU Reader) a skupinu vývojářů (+ CU Contributor)
+  3. (volitelně -AssignMe) role Cognitive Services User + CU Contributor pro přihlášeného uživatele (skripty z notebooku)
   4. Výchozí mapování modelů Content Understanding (PATCH /contentunderstanding/defaults) –
      data-plane volání, jde jen z IP v allowlistu
   5. Container App dostane AZURE_DOCINTEL_ENDPOINT a AZURE_CU_ENDPOINT (nová revize)
@@ -97,11 +97,13 @@ Write-Step '3/5 Role pro přihlášeného uživatele'
 if ($AssignMe) {
     $me = Invoke-Az ad signed-in-user show --query id -o tsv
     $scope = Invoke-Az cognitiveservices account show -g $ResourceGroup -n $name --query id -o tsv
-    & az role assignment create --assignee-object-id $me --assignee-principal-type User `
-        --role 'Cognitive Services User' --scope $scope -o none 2>$null
-    Write-Host '  Cognitive Services User přiřazena (propsání trvá až několik minut).'
+    foreach ($r in 'Cognitive Services User', 'Cognitive Services Content Understanding Contributor') {
+        & az role assignment create --assignee-object-id $me --assignee-principal-type User `
+            --role $r --scope $scope -o none 2>$null
+    }
+    Write-Host '  Cognitive Services User + Content Understanding Contributor přiřazeny (propsání trvá až několik minut).'
 } else {
-    Write-Host '  Přeskočeno (-AssignMe). Pro skripty z notebooku musíš mít roli Cognitive Services User (nebo být ve skupině vývojářů).'
+    Write-Host '  Přeskočeno (-AssignMe). Pro skripty z notebooku musíš mít role Cognitive Services User + Content Understanding Contributor (nebo být ve skupině vývojářů).'
 }
 
 Write-Step '4/5 Výchozí modely Content Understanding'
@@ -126,7 +128,7 @@ if ($NoCuModels) {
     Remove-Item $bodyFile -ErrorAction SilentlyContinue
     if ($ok) { Write-Host '  Nastaveno: documentSearch používá gpt-4.1-mini + text-embedding-3-large.' }
     else {
-        Write-Warning ('Mapování se nepodařilo nastavit (chybí role Cognitive Services User, nebo tato IP není v allowlistu). ' +
+        Write-Warning ('Mapování se nepodařilo nastavit (chybí role Content Understanding Contributor, nebo tato IP není v allowlistu). ' +
                        'Spusť skript znovu s -AllowMyIp -AssignMe, až se role propíše.')
     }
 }

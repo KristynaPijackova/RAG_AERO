@@ -26,6 +26,23 @@ Skripty se společným výstupním formátem:
 Pro RAG je zajímavé hlavně `documentSearch`: diagram, který DI ani Docling do textu nepřevedou, dostane popis
 a Mermaid přímo do Markdownu → dá se chunkovat a hledat bez vlastního kroku „popiš obrázek GPT-4o“.
 
+## Ceny (Sweden Central, ceník Azure Retail Prices API, EUR bez DPH, 3. 12. 2026)
+
+| Co | Cena | Za 1 000 stran PDF |
+|---|---|---|
+| DI `prebuilt-layout` | 9,12 € / 1 000 stran | **9,12 €** |
+| CU `prebuilt-layout` (měřič *Document Standard*) | 4,56 € / 1 000 stran | **4,56 €** |
+| CU `prebuilt-documentSearch` – extrakce | 4,56 € / 1 000 stran | |
+| ↳ kontextualizace (~1 000 tokenů/strana) | 0,91 € / 1 mil. tokenů | ~0,91 € |
+| ↳ gpt-4.1-mini DataZone – popisy obrázků (~1 000 vst. + 200 výst. tokenů / obrázek) | 0,40 € vstup, 1,60 € výstup / 1 mil. tokenů | ~0,72 € na 1 000 obrázků |
+| ↳ text-embedding-3-large | ~0,13 € / 1 mil. tokenů | ~0,13 € |
+| **documentSearch celkem** | | **~6–8 €** (podle počtu obrázků) |
+| DOCX / XLSX / HTML v CU (měřič *Minimal*) | 0,009 € / 1 000 stran | ~0,01 € |
+
+Fixní měsíční náklady prostředku: AIServices S0 ani deploymenty modelů (Standard, platba za tokeny) nemají žádný paušál;
+platí se private endpoint (~7 €/měsíc + zanedbatelný přenos) a logy v Log Analytics (podle objemu, tady pár centů).
+Přesná spotřeba je v `out/cu*/<dokument>/meta.json` → `usage` (stránky, tokeny).
+
 ## Prostředek v Azure
 
 DI i CU běží na jednom Foundry (AIServices) prostředku – stejný endpoint `https://<název>.cognitiveservices.azure.com`.

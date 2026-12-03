@@ -30,6 +30,31 @@ log = logging.getLogger("rag")
 CLIENT_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 CONV_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 MAX_TEXT = 4000            # celý text úryvku v citaci (pro náhled se zvýrazněním) – oříznutý kvůli velikosti záznamu
+# Pole odpovědi pro statistiky (app/statistiky.py) – bez textů úryvků, ty jsou velké
+STAT_FIELDS = ("id", "userId", "convId", "turn", "ts", "question", "mode", "settings", "rating", "rated",
+               "reason", "reason_document", "comment", "eval", "usage", "timing", "no_answer")
+
+# Odpověď typu „nevím“: model v úryvcích odpověď nenašel (systémový prompt mu to ukládá říct otevřeně).
+# Hledá se jen na začátku odpovědi – věta „… údaj o X v dokumentech není“ na konci dlouhé odpovědi je jen doplněk.
+_WHERE = r"(úryv\w*|dokument\w*|podklad\w*|zdroj\w*|předpis\w*|text\w*)"
+NO_ANSWER = re.compile(
+    r"\bnevím\b"
+    r"|\bnemám\b(\s+\S+){0,3}\s+(informac|údaj|podklad)"
+    r"|\b(nenašel|nenašla|nenašli|nenalezl\w*|nedohledal\w*)\b"
+    r"|\bnelze\b(\s+\S+){0,4}\s+(najít|dohledat|zjistit|určit|odpovědět|říct)"
+    r"|\b" + _WHERE + r"(\s+\S+){0,4}\s+(neobsahuj\w*|neuvád\w*|neřeš\w*)"
+    r"|\b(informac\w*|odpověď|údaj\w*)\b(\s+\S+){0,5}\s+v\s+(\S+\s+){0,2}" + _WHERE + r"\s+(\S+\s+){0,2}(není|nejsou|chybí|nenacház\w*)"
+    r"|\bv\s+(\S+\s+){0,2}" + _WHERE + r"\s+(\S+\s+){0,3}(není|nejsou|chybí|nenacház\w*)\b",
+    re.IGNORECASE)
+NO_ANSWER_HEAD = 250
+
+
+def is_no_answer(answer: str | None, citations: list | None = None) -> bool:
+    """Odpověď „nevím“ – bez zdrojů, nebo přiznání, že informace v úryvcích není (na začátku odpovědi)."""
+    text = (answer or "").strip()
+    if not text or not citations:
+        return True
+    return bool(NO_ANSWER.search(text[:NO_ANSWER_HEAD]))
 
 
 def _now() -> str:
@@ -72,6 +97,19 @@ class MemoryStore:
         out = [d for d in self._docs.values() if d.get("type") == "turn" and d.get("rating") == rating]
         return sorted(out, key=lambda d: d.get("rated") or d.get("ts") or "", reverse=True)[:limit]
 
+    def turns_since(self, since: str) -> list[dict]:
+        out = []
+        for d in self._docs.values():
+            if d.get("type") == "turn" and (d.get("ts") or "") >= since:
+                out.append({**{k: d.get(k) for k in STAT_FIELDS},
+                            "sources": [c.get("source") for c in d.get("citations") or []],
+                            "check_status": (d.get("check") or {}).get("status"),
+                            "answer_len": len(d.get("answer") or ""),
+                            "answer": d.get("answer") if d.get("rating") == "down" else None,
+                            "follow_up": bool((d.get("query") or {}).get("follow_up")),
+                            "standalone": (d.get("query") or {}).get("query")})
+        return out
+
 
 class CosmosStore:
     """Cosmos DB přes SDK azure-cosmos a managed identitu aplikace (DefaultAzureCredential, žádné klíče)."""
@@ -106,6 +144,16 @@ class CosmosStore:
         """Hodnocené odpovědi všech uživatelů (dotaz přes partition – jen pro admina, řídce)."""
         q = ("SELECT TOP @n * FROM c WHERE c.type = 'turn' AND c.rating = @r ORDER BY c.ts DESC")
         return list(self._c.query_items(q, parameters=[{"name": "@n", "value": limit}, {"name": "@r", "value": rating}],
+                                        enable_cross_partition_query=True))
+
+    def turns_since(self, since: str) -> list[dict]:
+        """Odpovědi všech uživatelů od `since` (ISO UTC) pro statistiky – jen potřebná pole, bez textů úryvků."""
+        fields = ", ".join(f"c.{k}" for k in STAT_FIELDS)
+        q = (f"SELECT {fields}, ARRAY(SELECT VALUE x.source FROM x IN c.citations) AS sources, "
+             "c.check.status AS check_status, LENGTH(c.answer) AS answer_len, "
+             "(c.rating = 'down' ? c.answer : null) AS answer, c.query.follow_up AS follow_up, c.query['query'] AS standalone "
+             "FROM c WHERE c.type = 'turn' AND c.ts >= @since")
+        return list(self._c.query_items(q, parameters=[{"name": "@since", "value": since}],
                                         enable_cross_partition_query=True))
 
     def delete(self, user: str, doc_id: str) -> None:
@@ -163,10 +211,22 @@ def save_turn(user: str, conv_id: str, question: str, result: dict, settings: di
                "turn": turn, "ts": _now(),
                "question": question, "answer": result.get("answer", ""), "mode": result.get("mode", ""),
                "citations": [_citation(c) for c in result.get("citations") or []],
-               "check": result.get("check"), "query": result.get("query"), "followups": result.get("followups"), "settings": settings or {}, "rating": None})
+               "check": result.get("check"), "query": result.get("query"), "followups": result.get("followups"), "settings": settings or {}, "rating": None,
+               "no_answer": is_no_answer(result.get("answer"), result.get("citations")), **_ops(result.get("_ops"))})
     conv.update(turns=turn, updated=_now(), userName=user_name or conv.get("userName"))
     st.upsert(conv)
     return turn
+
+
+def _ops(ops: dict | None) -> dict:
+    """Provozní údaje odpovědi pro statistiky: tokeny podle modelu, latence v ms. Cena se neukládá – počítá se
+    při zobrazení podle aktuálního ceníku (app/cenik.py), aby se oprava ceníku projevila i zpětně."""
+    if not ops:
+        return {}
+    u = ops.get("usage") or {}
+    usage = {k: u.get(k, 0) for k in ("prompt", "completion", "calls")}
+    usage["models"] = {m: dict(v) for m, v in (u.get("models") or {}).items()}
+    return {"usage": usage, "timing": dict(ops.get("timing") or {})}
 
 
 def list_conversations(user: str, limit: int = 50) -> list[dict]:

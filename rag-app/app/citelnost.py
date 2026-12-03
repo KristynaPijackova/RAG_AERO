@@ -65,6 +65,8 @@ class Report:
 
     def add(self, fid: str, category: str, severity: str, title: str, why: str, fix: str,
             examples: list[dict] | None = None, count: int | None = None, items: list[str] | None = None):
+        if any(f["id"] == fid for f in self.findings):
+            return                       # totéž už našla kontrola originálu (DOCX) – ta je přesnější
         self.findings.append({"id": fid, "category": category, "severity": severity, "title": title, "why": why,
                               "fix": fix, "examples": (examples or [])[:5], "count": count, "items": items or []})
 
@@ -269,18 +271,194 @@ def _docx_checks(data: bytes, rep: Report, info: dict) -> None:
                     head_text += [c.text.strip() for row in t.rows for c in row.cells if c.text.strip()]
             except Exception:
                 pass
-    head_join = " | ".join(dict.fromkeys(head_text))
-    if head_join:
-        main = "\n".join(p.text for p in d.paragraphs)[:6000]
-        key_info = re.findall(r"(?i)(?:\b[A-Z]{2,4}-[A-Z]{2,4}-\d{2,4}[A-Z]{0,3}(?:/\d{4})?|účinnost\w*[^|]{0,30}|"
-                              r"platnost\w*[^|]{0,30}|vydání[^|]{0,15}|verze[^|]{0,15}|revize[^|]{0,15})", head_join)
-        missing = [k.strip() for k in key_info if k.strip() and k.strip()[:12].lower() not in main.lower()]
-        if missing:
-            rep.add("header_only", "card", "important", "Údaje o dokumentu jen v záhlaví / zápatí stránky",
-                    "Záhlaví a zápatí stránky se při indexaci nečtou. Číslo předpisu, verze nebo účinnost uvedené jen "
-                    "tam AI nezná – nepozná, který předpis platí.",
-                    "Uveďte číslo, verzi a účinnost i v textu titulní strany (např. tabulka „Číslo: … / Verze: … / "
-                    "Účinnost od: …“).", items=missing[:6])
+    _header_only(head_text, "\n".join(p.text for p in d.paragraphs), rep)
+
+
+def _header_only(head_text: list[str], main: str, rep: Report) -> None:
+    """Číslo předpisu, verze nebo účinnost jen v záhlaví / zápatí stránky (indexace je zahazuje)."""
+    head_join = " | ".join(dict.fromkeys(t for t in head_text if t))
+    if not head_join:
+        return
+    main = main[:6000].lower()
+    key_info = re.findall(r"(?i)(?:\b[A-Z]{2,4}-[A-Z]{2,4}-\d{2,4}[A-Z]{0,3}(?:/\d{4})?|účinnost\w*[^|]{0,30}|"
+                          r"platnost\w*[^|]{0,30}|vydání[^|]{0,15}|verze[^|]{0,15}|revize[^|]{0,15})", head_join)
+    missing = list(dict.fromkeys(k.strip() for k in key_info if k.strip() and k.strip()[:12].lower() not in main))
+    if missing:
+        rep.add("header_only", "card", "important", "Údaje o dokumentu jen v záhlaví / zápatí stránky",
+                "Záhlaví a zápatí stránky se při indexaci nečtou. Číslo předpisu, verze nebo účinnost uvedené jen "
+                "tam AI nezná – nepozná, který předpis platí.",
+                "Uveďte číslo, verzi a účinnost i v textu titulní strany (např. tabulka „Číslo: … / Verze: … / "
+                "Účinnost od: …“).", items=missing[:6])
+
+
+# =============================================================================
+# Markdown z Document Intelligence / Content Understanding (nebo nahraný .md)
+# =============================================================================
+# DI i CU (prebuilt-layout) vracejí Markdown: nadpisy „#“, tabulky jako HTML <table> (sloučené buňky jako
+# rowspan/colspan), obrázky jako <figure> (DI) nebo ![text](figures/…) (CU), záhlaví a zápatí jako
+# <!-- PageHeader="…" --> (DI) / <!-- PageHeader: … --> (CU), strany
+# <!-- PageBreak -->. CU prebuilt-documentSearch navíc do <figure> píše popis obrázku a diagram jako Mermaid.
+# Tady se kontroluje to, co z dokumentu zbylo po převodu – tedy přesně to, co se zaindexuje.
+
+MD_PREFIX = "_rag-md/"               # uložený Markdown vedle originálu (originál se nikdy nepřepisuje)
+# DI: <!-- PageHeader="text" -->, CU: <!-- PageHeader: text --> (čísla stran PageNumber se nekontrolují)
+_HEAD_COMMENT = re.compile(r'<!--\s*Page(?:Header|Footer)\s*(?:=\s*"([^"]*)"|:\s*(.*?))\s*-->', re.S)
+
+
+def _head_texts(raw_md: str) -> list[str]:
+    # CU dává logo v záhlaví jako ![Letiště Praha](figures/1.1) → jen alt text
+    return [_MD_IMAGE.sub(lambda m: m.group(1), a or b).strip() for a, b in _HEAD_COMMENT.findall(raw_md)]
+_TABLE_TAG = re.compile(r"</?table\b[^>]*>", re.I)
+_FIGURE = re.compile(r"<figure\b[^>]*>(.*?)</figure>", re.I | re.S)
+_MD_IMAGE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
+_TAG = re.compile(r"<[^>]+>")
+
+
+def is_markdown(text: str) -> bool:
+    return bool(re.search(r"(?m)^#{1,6}\s|<table\b|<figure\b|<!--\s*PageBreak", text or ""))
+
+
+def _html_tables(text: str) -> list[str]:
+    """Tabulky nejvyšší úrovně (vnořené zůstanou uvnitř bloku)."""
+    out, depth, start = [], 0, 0
+    for m in _TABLE_TAG.finditer(text):
+        if m.group(0)[1] != "/":
+            if depth == 0:
+                start = m.start()
+            depth += 1
+        elif depth:
+            depth -= 1
+            if depth == 0:
+                out.append(text[start:m.end()])
+    return out
+
+
+def _cell_text(html: str) -> str:
+    return re.sub(r"\s+", " ", _TAG.sub(" ", html)).strip()
+
+
+def _markdown_checks(doc: Document, rep: Report, info: dict, raw_md: str | None = None) -> None:
+    pages = doc.pages
+    # --- tabulky -------------------------------------------------------------------------------
+    merged, nested, no_head, wide, n = [], [], [], [], 0
+    for page, text in pages:
+        for t in _html_tables(text):
+            n += 1
+            rows = re.findall(r"<tr\b.*?</tr>", t, re.I | re.S)
+            first = _cell_text(rows[0])[:80] if rows else _cell_text(t)[:80]
+            ex = {"page": page, "text": f"tabulka „{first}…“", "match": ""}
+            if re.search(r'(?:row|col)span\s*=\s*"?([2-9]|\d{2,})', t, re.I):
+                merged.append(ex)
+            if len(_TABLE_TAG.findall(t)) > 2:
+                nested.append(ex)
+            if "<th" not in t.lower():
+                no_head.append(ex)
+            if rows and max(len(re.findall(r"<t[dh]\b", r, re.I)) for r in rows) > 7:
+                wide.append(ex)
+        # Markdown tabulky „| a | b |“ (nahraný .md)
+        n += len(re.findall(r"(?m)^\s*\|[^\n]*\|\s*\n\s*\|\s*:?-{2,}", text))
+    info["tables"] = info.get("tables") or n
+    if merged:
+        rep.add("merged_cells", "tables", "important", f"Tabulky se sloučenými buňkami ({len(merged)} z {n})",
+                "Převod rozpoznal sloučené buňky (rowspan / colspan). Při dělení na úseky a v odpovědi modelu se "
+                "hodnota sloučené buňky snadno přiřadí ke špatnému řádku nebo sloupci.",
+                "Navrhněte tabulky bez sloučených buněk: jeden řádek = jeden záznam, první řádek = záhlaví. "
+                "Opakující se hodnotu napište do každého řádku.", examples=merged, count=len(merged))
+    if nested:
+        rep.add("nested_tables", "tables", "important", f"Vnořené tabulky ({len(nested)}×)",
+                "Tabulka v tabulce se při převodu i při dělení na úseky rozpadá.",
+                "Rozdělte vnořenou tabulku na samostatnou tabulku nebo na odrážky.", examples=nested, count=len(nested))
+    if no_head:
+        rep.add("table_no_header", "tables", "tip", f"Tabulky bez rozpoznaného záhlaví ({len(no_head)} z {n})",
+                "Bez záhlaví model neví, co znamenají hodnoty ve sloupcích (lhůta? rychlost? kontakt?). Když se "
+                "tabulka rozdělí do víc úseků, další úseky nemají ani tušení, o jakou tabulku jde.",
+                "Dejte tabulce první řádek se záhlavím (ve Wordu Rozložení → Opakovat řádky záhlaví) a jednotky "
+                "uveďte v záhlaví („Rychlost [km/h]“).", examples=no_head, count=len(no_head))
+    if wide:
+        rep.add("wide_tables", "tables", "tip", f"Velmi široké tabulky (víc než 7 sloupců: {len(wide)}×)",
+                "Široký řádek se rozdělí do úseku jako dlouhý řetězec hodnot; model snadno splete sloupce.",
+                "Zvažte rozdělení na víc užších tabulek nebo transpozici (údaje do řádků).", examples=wide, count=len(wide))
+    if n and not (merged or nested or no_head or wide):
+        rep.ok("tables", f"Tabulky po převodu ({n}) mají záhlaví a jednoduchou mřížku.")
+
+    # --- obrázky -------------------------------------------------------------------------------
+    empty, fragments, generated, figs = [], [], [], 0
+    for page, text in pages:
+        for m in _FIGURE.finditer(text):
+            figs += 1
+            inner = m.group(1)
+            plain = _cell_text(inner)
+            letters = sum(c.isalpha() for c in plain)
+            ex = {"page": page, "text": plain[:140] or "(prázdný obrázek)", "match": ""}
+            if re.search(r"```\s*(mermaid|chart)|<figcaption|description", inner, re.I) and letters > 30:
+                generated.append(ex)
+            elif letters < 30:
+                empty.append(ex)
+            else:
+                fragments.append(ex)
+        for m in _MD_IMAGE.finditer(text):
+            figs += 1
+            if len(m.group(1).strip()) < 5:
+                empty.append({"page": page, "text": m.group(0)[:140], "match": ""})
+    info["images"] = info.get("images") or figs
+    if empty:
+        rep.add("figure_empty", "tables", "important", f"Obrázky, ze kterých nezbyl žádný text ({len(empty)} z {figs})",
+                "Po převodu je na místě obrázku jen prázdné místo nebo pár znaků. Co obrázek ukazuje (schéma, "
+                "postup, mapa, tabulka jako obrázek), to AI nezná.",
+                "Pod každý důležitý obrázek napište větou, co znázorňuje, a vyplňte alternativní text. Tabulky a "
+                "postupy nevkládejte jako obrázek.", examples=empty, count=len(empty))
+    if fragments:
+        rep.add("figure_fragments", "tables", "tip", f"Text z obrázků jen jako útržky ({len(fragments)}×)",
+                "Z obrázku (diagramu, schématu) se vytáhly jednotlivé popisky bez souvislostí („1 2 3 Sloučení“). "
+                "Model z nich nepozná, co diagram říká, a útržky ruší vyhledávání.",
+                "Doplňte k diagramu textový popis postupu (číslované kroky) – obrázek pak jen ilustruje text.",
+                examples=fragments, count=len(fragments))
+    if generated:
+        rep.add("figure_generated", "tables", "tip", f"Obrázky popsané automaticky ({len(generated)}×)",
+                "Content Understanding (documentSearch) obrázek popsal jazykovým modelem nebo převedl diagram na "
+                "Mermaid. Popis nenapsal autor a může být nepřesný – AI z něj ale bude odpovídat.",
+                "Zkontrolujte automatický popis; lépe doplňte vlastní popis obrázku přímo do dokumentu.",
+                examples=generated, count=len(generated))
+
+    # --- nadpisy: přeskočené úrovně --------------------------------------------------------------
+    jumps, prev = [], 0
+    for page, text in pages:
+        for m in re.finditer(r"(?m)^(#{1,6})\s+(.+)$", text):
+            level = len(m.group(1))
+            if prev and level > prev + 1:
+                jumps.append(f"„{m.group(2).strip()[:70]}“ (úroveň {level} po úrovni {prev}, str. {page})")
+            prev = level
+    if jumps:
+        rep.add("heading_levels", "structure", "tip", f"Přeskočené úrovně nadpisů ({len(jumps)}×)",
+                "Nadpis o dvě úrovně níž (Nadpis 1 → Nadpis 3) rozbíjí cestu nadpisů, kterou dostává každý úsek "
+                "jako kontext – úsek pak nese neúplné zařazení.",
+                "Používejte úrovně nadpisů postupně: Nadpis 1 (kapitola) → Nadpis 2 (článek) → Nadpis 3 (oddíl).",
+                items=jumps[:8], count=len(jumps))
+
+    # --- záhlaví a zápatí (jen z neořezaného Markdownu služby) ------------------------------------
+    if raw_md:
+        _header_only(_head_texts(raw_md), _HEAD_COMMENT.sub("", raw_md), rep)
+
+
+def stored_markdown(source: str, data: bytes | None = None) -> dict | None:
+    """Uložený Markdown dokumentu (`_rag-md/<název>.md`, jen čtení). Když vedle leží `_rag-md/<název>.json`
+    s otiskem originálu ("sha"), ověří se, že Markdown patří k aktuální verzi. None = není uložený."""
+    import hashlib
+    from . import azure_clients as az
+    try:
+        md, _, _ = az.download_blob(MD_PREFIX + source + ".md")
+    except Exception:
+        return None
+    meta: dict = {}
+    try:
+        raw, _, _ = az.download_blob(MD_PREFIX + source + ".json")
+        meta = json.loads(raw or b"{}") or {}
+    except Exception:
+        pass
+    sha = meta.get("sha")
+    stale = (hashlib.sha1(data).hexdigest() != sha) if (sha and data) else None
+    return {"markdown": md.decode("utf-8", errors="replace") if isinstance(md, bytes) else str(md),
+            "engine": meta.get("engine") or meta.get("extractor") or "", "stale": stale}
 
 
 # =============================================================================
@@ -548,7 +726,8 @@ jak s nimi pracuje AI asistent (RAG): dokument se rozdělí na úseky podle nadp
 najde několik úseků a model odpovídá jen z nich. Úsek proto musí dávat smysl sám o sobě a nadpis musí říkat,
 o čem úsek je.
 
-Dostaneš text dokumentu tak, jak ho vidí AI (vytažený z PDF/DOCX; tabulky jako řádky „buňka | buňka“),
+Dostaneš text dokumentu tak, jak ho vidí AI (vytažený z PDF/DOCX, případně Markdown z Document Intelligence /
+Content Understanding; tabulky jako řádky „buňka | buňka“ nebo HTML <table>, obrázky jako <figure>),
 rozpoznanou osnovu nadpisů a nálezy automatické kontroly. Napiš autorovi zpětnou vazbu, jak dokument upravit,
 aby byl přehlednější a strojově lépe čitelný. Posuzuj hlavně:
 
@@ -675,9 +854,65 @@ def _score(findings: list[dict]) -> tuple[int, list[dict]]:
     return max(0, total), cats
 
 
+SOURCE_LABELS = {
+    "stored": "uložený Markdown (_rag-md/)",
+    "docintel": "Document Intelligence – layout (Markdown)",
+    "cu": "Content Understanding (Markdown)",
+    "basic": "základní extrakce (pypdf / python-docx)",
+    "auto": "výchozí extrakce aplikace",
+    "markdown": "nahraný Markdown",
+}
+
+
+def _text_source(filename: str, data: bytes, doc_type: str | None, extractor: str | None,
+                 stored: dict | None) -> tuple[Document, str | None, dict]:
+    """Odkud vzít text, který se hodnotí – stejný, jaký uvidí indexace.
+    Vrací (dokument, neořezaný Markdown služby nebo None, popis zdroje)."""
+    from . import chunking, cu, docintel
+    name = filename.lower()
+
+    def from_md(md: str, kind: str, extra: dict | None = None):
+        # CU: obrázky ![…](figures/…) a záhlaví <!-- PageHeader: … --> – čistí se stejně jako při indexaci
+        is_cu = (kind == "cu" or (extra or {}).get("engine") == "cu"
+                 or re.search(r"\]\(figures/|<!--\s*Page\w+\s*:", md))
+        pages = cu.to_pages(md) if is_cu else docintel.to_pages(md)
+        if cfg.STRIP_REPEATED:
+            pages, _ = chunking.clean_pages(pages)
+        doc = Document(source=filename, pages=pages, title=chunking._title(filename),
+                       doc_type=doc_type or chunking.guess_doc_type(filename))
+        return doc, md, {"kind": kind, "label": SOURCE_LABELS[kind], **(extra or {})}
+
+    if stored and extractor in (None, "", "auto", "stored"):
+        return from_md(stored["markdown"], "stored", {"engine": stored.get("engine"), "stale": stored.get("stale")})
+    if extractor == "stored":
+        raise ValueError("Pro tento dokument není uložený Markdown (_rag-md/).")
+    if name.endswith(".md"):
+        return from_md(data.decode("utf-8", errors="replace"), "markdown")
+    if extractor == "docintel":
+        if not docintel.available():
+            raise ValueError("Document Intelligence není nastavená (AZURE_DOCINTEL_ENDPOINT).")
+        return from_md(docintel.analyze_layout(data), "docintel")
+    if extractor == "cu":
+        if not cu.available():
+            raise ValueError("Content Understanding není nastavený (AZURE_CU_ENDPOINT).")
+        return from_md(cu.analyze_layout(data, filename), "cu")
+    # basic / auto / další extraktory z chunking.extract
+    doc = extract(filename, data, doc_type=doc_type, extractor=None if extractor in (None, "", "auto") else extractor)
+    kind = extractor if extractor in SOURCE_LABELS else "auto"
+    src = {"kind": kind, "label": SOURCE_LABELS.get(kind, extractor or "")}
+    if kind == "auto":
+        src["label"] += f" ({cfg.EXTRACTOR})"
+    return doc, None, src
+
+
 def analyze(filename: str, data: bytes, doc_type: str | None = None, llm: bool = True,
-            prompt: str | None = None, context: str | None = None) -> dict:
-    """Posudek jazykového modelu + rychlá kontrola pravidly (llm=False jen pravidla, zdarma). Nic neukládá."""
+            prompt: str | None = None, context: str | None = None, extractor: str | None = None,
+            stored: dict | None = None) -> dict:
+    """Posudek jazykového modelu + rychlá kontrola pravidly (llm=False jen pravidla, zdarma). Nic neukládá.
+
+    Hodnotí se text, který uvidí indexace: `stored` = uložený Markdown (viz stored_markdown, má přednost při
+    extractor auto/stored), jinak `extractor` (basic | cu | docintel | auto). Kontroly originálu (PDF bez textu,
+    styly nadpisů v DOCX …) běží vždy – říkají autorovi, co opravit ve zdroji."""
     rep = Report()
     name = filename.lower()
     info: dict = {"name": filename, "format": name.rsplit(".", 1)[-1] if "." in name else "?"}
@@ -691,12 +926,19 @@ def analyze(filename: str, data: bytes, doc_type: str | None = None, llm: bool =
             _docx_checks(data, rep, info)
         except Exception as e:
             log.warning("citelnost DOCX %s: %s", filename, e)
-    elif name.endswith((".txt", ".md")):
+    elif name.endswith(".txt") or (name.endswith(".md") and not is_markdown(data.decode("utf-8", errors="replace"))):
         rep.add("plain_text", "format", "tip", "Prostý text bez formátování",
                 "Prostý text nemá styly nadpisů ani tabulky; strukturu je třeba poznat z číslování.",
                 "Pro předpisy používejte DOCX se styly nadpisů (nebo Markdown s # nadpisy).")
 
-    doc = extract(filename, data, doc_type=doc_type)
+    doc, raw_md, source = _text_source(filename, data, doc_type, extractor, stored)
+    info["source"] = source
+    if source.get("stale"):
+        rep.add("stale_markdown", "format", "important", "Uložený Markdown patří ke starší verzi dokumentu",
+                "Originál se od převodu do Markdownu změnil. Indexace by mohla použít zastaralý text.",
+                "Převeďte dokument do Markdownu znovu (originál zůstává beze změny).")
+    if raw_md is not None or is_markdown("\n".join(t for _, t in doc.pages)):
+        _markdown_checks(doc, rep, info, raw_md)
     info["pages"] = info.get("pages") or len(doc.pages)
     info["chars"] = sum(len(t) for _, t in doc.pages)
     if not info["chars"]:
@@ -704,7 +946,7 @@ def analyze(filename: str, data: bytes, doc_type: str | None = None, llm: bool =
             rep.add("scan", "text", "critical", "Z dokumentu nejde vytáhnout žádný text",
                     "AI nemá z čeho odpovídat.", "Uložte dokument jako DOCX nebo PDF přímo z Wordu (ne sken).")
         score, cats = _score(rep.findings)
-        return _result(info, rep, score, cats, None, {"outline": [], "sections": 0, "chars": 0}, None, None)
+        return _result(info, rep, score, cats, None, {"outline": [], "sections": 0, "chars": 0}, None, None, doc)
 
     meta = _card_checks(doc, rep)
     struct = _structure_checks(doc, rep)
@@ -723,13 +965,18 @@ def analyze(filename: str, data: bytes, doc_type: str | None = None, llm: bool =
             review_error = str(e)
     card = {k: v for k, v in meta.items() if not k.startswith("_")}
     card["abbreviations"] = meta.get("_abbreviations") or card.get("abbreviations") or {}
-    return _result(info, rep, score, cats, card, struct, review, review_error)
+    return _result(info, rep, score, cats, card, struct, review, review_error, doc)
 
 
-def _result(info, rep, score, cats, card, struct, review, review_error) -> dict:
+TEXT_PREVIEW = 200_000
+
+
+def _result(info, rep, score, cats, card, struct, review, review_error, doc=None) -> dict:
     grade = next((label, cls) for limit, label, cls in GRADES if score >= limit)
     counts = Counter(f["severity"] for f in rep.findings)
-    return {"document": info, "score": score, "grade": grade[0], "grade_class": grade[1],
+    # Text tak, jak ho vidí AI (pro náhled na stránce) – u Markdownu z DI/CU včetně tabulek a obrázků
+    text = "\n\n".join(t for _, t in doc.pages)[:TEXT_PREVIEW] if doc else ""
+    return {"document": info, "text": text, "score": score, "grade": grade[0], "grade_class": grade[1],
             "counts": {k: counts.get(k, 0) for k in SEVERITY},
             "severity_labels": {k: v[0] for k, v in SEVERITY.items()},
             "categories": cats, "findings": rep.findings, "passed": rep.passed, "card": card,

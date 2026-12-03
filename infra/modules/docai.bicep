@@ -108,20 +108,34 @@ resource diag 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (!
   }
 }
 
-// Cognitive Services User = volání DI i CU (vč. nastavení výchozích modelů CU)
-var cognitiveServicesUser = 'a97b65f3-24c7-4388-baec-2e87135dc908'
+// Role:
+//  - Cognitive Services User                       = Document Intelligence (+ obecné Foundry data-plane)
+//  - Cognitive Services Content Understanding Reader = CU analýza (analyzeBinary, výsledky, čtení defaults)
+//  - Cognitive Services Content Understanding Contributor = navíc zápis (PATCH /defaults, vlastní analyzátory)
+// Aplikace jen analyzuje → Reader; vývojáři nastavují modely → Contributor.
+var role = {
+  csUser: 'a97b65f3-24c7-4388-baec-2e87135dc908'
+  cuReader: '379c52cb-64de-498c-8b5b-c6170d6c49d4'
+  cuContributor: '59a2dba3-6303-4fd8-9a2e-8cbb4bdda972'
+}
+var principals = {
+  app: { id: appPrincipalId, type: 'ServicePrincipal', enabled: true }
+  dev: { id: devGroupObjectId, type: 'Group', enabled: !empty(devGroupObjectId) }
+}
 var assignments = [
-  { id: appPrincipalId, type: 'ServicePrincipal', who: 'app', enabled: true }
-  { id: devGroupObjectId, type: 'Group', who: 'dev', enabled: !empty(devGroupObjectId) }
+  { who: 'app', r: role.csUser }
+  { who: 'app', r: role.cuReader }
+  { who: 'dev', r: role.csUser }
+  { who: 'dev', r: role.cuContributor }
 ]
 
-resource ra 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for a in assignments: if (a.enabled) {
-  name: guid(ais.id, a.who, cognitiveServicesUser)
+resource ra 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for a in assignments: if (principals[a.who].enabled) {
+  name: guid(ais.id, a.who, a.r)
   scope: ais
   properties: {
-    principalId: a.id
-    principalType: a.type
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', cognitiveServicesUser)
+    principalId: principals[a.who].id
+    principalType: principals[a.who].type
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', a.r)
   }
 }]
 

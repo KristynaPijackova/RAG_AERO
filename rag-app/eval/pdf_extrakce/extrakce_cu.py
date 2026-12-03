@@ -43,7 +43,7 @@ from pathlib import Path
 import requests
 
 from extrakce_azure import table_to_grid_and_html
-from spolecne import crop_pdf_region, list_pdfs, parse_source, write_json
+from spolecne import http, crop_pdf_region, list_pdfs, parse_source, write_json
 
 log = logging.getLogger("cu_extrakce")
 
@@ -70,9 +70,11 @@ def _headers() -> dict[str, str]:
 def analyze(data: bytes, analyzer: str) -> tuple[dict, str, dict]:
     """analyzeBinary + polling. Vrací (result, operationId, usage)."""
     url = f"{ENDPOINT}/contentunderstanding/analyzers/{analyzer}:analyzeBinary?api-version={API_VERSION}"
-    if PROCESSING_LOCATION:
+    # processingLocation platí jen pro prebuilt-read / prebuilt-layout; u analyzátorů s LLM určuje místo
+    # zpracování typ deploymentu modelu (DataZoneStandard = EU)
+    if PROCESSING_LOCATION and analyzer in ("prebuilt-read", "prebuilt-layout"):
         url += f"&processingLocation={PROCESSING_LOCATION}"
-    r = requests.post(url, data=data, timeout=300,
+    r = http().post(url, data=data, timeout=300,
                       headers={**_headers(), "Content-Type": "application/pdf"})
     if r.status_code != 202:
         raise RuntimeError(f"analyzeBinary HTTP {r.status_code}: {r.text[:800]}")
@@ -84,7 +86,7 @@ def analyze(data: bytes, analyzer: str) -> tuple[dict, str, dict]:
     while time.time() < deadline:
         time.sleep(wait)
         wait = min(wait * 1.5, 5)
-        g = requests.get(op_url, headers=_headers(), timeout=120)
+        g = http().get(op_url, headers=_headers(), timeout=120)
         if g.status_code == 429:
             time.sleep(int(g.headers.get("Retry-After", "5")))
             continue
@@ -102,7 +104,7 @@ def download_figure(op_id: str, figure_id: str) -> bytes | None:
     url = (f"{ENDPOINT}/contentunderstanding/analyzerResults/{op_id}/files/"
            f"contents/0/figures/{figure_id}?api-version={API_VERSION}")
     try:
-        r = requests.get(url, headers=_headers(), timeout=60)
+        r = http().get(url, headers=_headers(), timeout=60)
     except requests.RequestException:
         return None
     return r.content if r.ok and r.content else None
@@ -185,7 +187,8 @@ def process(pdf: Path, out_dir: Path, analyzer: str) -> dict:
         "n_figure_images_from_service": n_service_img,
         "api_version": API_VERSION,
         "model": analyzer,
-        "processing_location": PROCESSING_LOCATION or "global",
+        "processing_location": (PROCESSING_LOCATION or "global") if analyzer in ("prebuilt-read", "prebuilt-layout")
+                               else "podle deploymentu modelu",
         "usage": usage,
         "warnings": result.get("warnings") or [],
     }

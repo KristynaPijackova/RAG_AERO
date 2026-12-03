@@ -7,6 +7,8 @@ Přehled všech parametrů a jejich vlivu: docs/TECHNICKY_PRUVODCE.md.
 """
 from __future__ import annotations
 
+import json
+import logging
 import os
 from pathlib import Path
 
@@ -31,10 +33,13 @@ def _bool(name: str, default: bool) -> bool:
 
 # --- Extrakce textu --------------------------------------------------------------
 # basic    = pypdf / python-docx (zdarma, rychlé, skeny neumí)
-# docintel = Azure Document Intelligence Layout → Markdown (OCR, tabulky, nadpisy z PDF)
-# auto     = basic, a Document Intelligence jen když basic nenajde žádný text (sken)
+# cu       = Azure Content Understanding prebuilt-layout → Markdown (OCR, tabulky, nadpisy z PDF; 4,56 € / 1 000
+#            stran, DOCX ~0,01 €; tabulky lépe než DI – eval/pdf_extrakce/Verdikt_DI_vs_CU.md). Viz app/cu.py.
+# docintel = Azure Document Intelligence Layout → Markdown (původní varianta, 9,12 € / 1 000 stran)
+# auto     = basic; skeny a obrázky přes CU (když není nastavený, přes Document Intelligence)
+# 📖 https://learn.microsoft.com/azure/ai-services/content-understanding/concepts/prebuilt-analyzers
 # 📖 https://learn.microsoft.com/azure/ai-services/document-intelligence/prebuilt/layout
-EXTRACTORS = ("basic", "docintel", "auto")
+EXTRACTORS = ("basic", "cu", "docintel", "auto")
 EXTRACTOR = os.getenv("RAG_EXTRACTOR", "auto")
 
 # --- Chunking --------------------------------------------------------------------
@@ -242,10 +247,35 @@ PROMPT_FILE = Path(os.getenv("RAG_PROMPT_FILE", str(Path(__file__).parent / "pro
 
 
 def system_prompt() -> str:
-    """Systémový prompt se čte při každém dotazu, takže změna souboru platí hned."""
-    # WORKSHOP: prompt se ladí v app/prompts/system.md (tón, jazyk, „nevím“ místo vymýšlení)
+    """Systémový prompt se čte při každém dotazu: prompt uložený adminem v aplikaci (Nastavení → Systémový prompt,
+    app/system_prompt.py), jinak soubor PROMPT_FILE. Změna platí hned."""
+    # WORKSHOP: prompt se ladí v aplikaci (Nastavení) nebo v app/prompts/system.md (tón, jazyk, „nevím“ místo vymýšlení)
     # 📖 https://learn.microsoft.com/azure/architecture/ai-ml/guide/rag/rag-prompt-engineering
-    return PROMPT_FILE.read_text(encoding="utf-8").strip()
+    from . import system_prompt as sp      # až tady – system_prompt importuje config
+    return sp.current()
+
+
+# Ceník pro odhad nákladů ve statistikách (stránka /statistiky): USD za 1 milion tokenů [vstup, výstup] podle názvu
+# nasazení. Klíč stačí jako začátek názvu (gpt-5.1 pokryje gpt-5.1-chat). Výchozí hodnoty jsou orientační ceníkové
+# ceny Azure OpenAI Global Standard – ověřte v https://azure.microsoft.com/pricing/details/cognitive-services/openai-service/
+# Pořadí platnosti: tyto výchozí hodnoty < proměnná RAG_PRICES (JSON, např. {"gpt-5.1": [1.25, 10]}) < ceník uložený
+# adminem na stránce /statistiky (Blob Storage, viz app/cenik.py – tam jsou i funkce price a cost_usd).
+DEFAULT_PRICES: dict[str, list[float]] = {
+    "gpt-5.1": [1.25, 10.0], "gpt-5-mini": [0.25, 2.0], "gpt-5-nano": [0.05, 0.4], "gpt-5": [1.25, 10.0],
+    "gpt-4.1-mini": [0.4, 1.6], "gpt-4.1-nano": [0.1, 0.4], "gpt-4.1": [2.0, 8.0],
+    "gpt-4o-mini": [0.15, 0.6], "gpt-4o": [2.5, 10.0],
+    "text-embedding-3-large": [0.13, 0.0], "text-embedding-3-small": [0.02, 0.0],
+}
+ENV_PRICES: dict[str, list[float]] = {}
+try:
+    ENV_PRICES = {str(k): [float(v[0]), float(v[1])] for k, v in json.loads(os.getenv("RAG_PRICES") or "{}").items()}
+except (ValueError, TypeError, AttributeError, IndexError, KeyError):
+    logging.getLogger("rag").warning("RAG_PRICES není platný JSON {model: [vstup, výstup]}, používám výchozí ceník")
+try:
+    USD_CZK = float(os.getenv("RAG_USD_CZK", "23"))  # kurz pro zobrazení ceny v Kč (orientačně); admin ho může přepsat
+except ValueError:
+    USD_CZK = 23.0
+SETTINGS_CONTAINER = os.getenv("RAG_SETTINGS_CONTAINER", "") or EVAL_CONTAINER   # nastavení z aplikace (ceník)
 
 
 def as_dict() -> dict:

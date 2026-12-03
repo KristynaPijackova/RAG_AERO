@@ -53,6 +53,25 @@ def norm(text: str | None) -> str:
     return t
 
 
+_session = None
+
+
+def http():
+    """requests.Session s opakováním: chyby spojení / DNS (i u POST – požadavek nedorazil),
+    u GET navíc přerušené čtení a 429/5xx. Backoff 1, 2, 4 … s, respektuje Retry-After."""
+    global _session
+    if _session is None:
+        import requests
+        from requests.adapters import HTTPAdapter
+        from urllib3.util.retry import Retry
+        retry = Retry(total=8, connect=8, read=3, status=5, backoff_factor=1.0,
+                      status_forcelist=(429, 500, 502, 503, 504), allowed_methods=frozenset({"GET"}),
+                      respect_retry_after_header=True, raise_on_status=False)
+        _session = requests.Session()
+        _session.mount("https://", HTTPAdapter(max_retries=retry))
+    return _session
+
+
 _SRC_RE = re.compile(r"D\((\d+),([^)]*)\)")
 
 

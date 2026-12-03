@@ -21,7 +21,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
-from typing import Callable, Iterator
+from typing import Callable, Iterable, Iterator
 from urllib.parse import quote, unquote
 
 import requests
@@ -103,10 +103,19 @@ def _request(service: str, method: str, url: str, headers: Callable[[], dict[str
 _USAGE: contextvars.ContextVar[dict | None] = contextvars.ContextVar("rag_usage", default=None)
 
 
+_USAGE_LOCK = threading.Lock()
+
+
+def new_usage() -> dict:
+    """Počítadlo tokenů: součty + rozpad podle nasazení modelu (pro cenu, viz config.PRICES)."""
+    return {"prompt": 0, "completion": 0, "calls": 0, "models": {}}
+
+
 @contextmanager
 def usage_meter():
-    """Sečte tokeny všech volání modelů uvnitř bloku: {"prompt", "completion", "calls"} (evaluace, odhad ceny)."""
-    acc = {"prompt": 0, "completion": 0, "calls": 0}
+    """Sečte tokeny všech volání modelů uvnitř bloku: {"prompt", "completion", "calls", "models"} (evaluace, cena).
+    Vlákna spuštěná uvnitř bloku se počítají, jen když převezmou kontext (contextvars.copy_context, viz rag.py)."""
+    acc = new_usage()
     token = _USAGE.set(acc)
     try:
         yield acc
@@ -114,15 +123,37 @@ def usage_meter():
         _USAGE.reset(token)
 
 
-def _log_usage(kind: str, usage: dict | None) -> None:
+def metered(events: Iterable, acc: dict) -> Iterator:
+    """Projde generátor (např. rag.answer_stream) s počítadlem tokenů `acc`. Pro streamované odpovědi: Starlette
+    volá next() pokaždé v jiném vlákně s kopií kontextu, takže `with usage_meter()` uvnitř generátoru nefunguje –
+    tady se každý krok spouští ve stejném objektu Context, kde je počítadlo nastavené."""
+    ctx = contextvars.copy_context()
+    ctx.run(_USAGE.set, acc)
+    it = iter(events)
+    while True:
+        try:
+            item = ctx.run(next, it)
+        except StopIteration:
+            return
+        yield item
+
+
+def _log_usage(kind: str, usage: dict | None, model: str | None = None) -> None:
     """Spotřeba tokenů do logu → Log Analytics (podklad pro odhad nákladů)."""
     if usage:
-        log.info("TOKENS %s %s", kind, json.dumps(usage, separators=(",", ":")))
+        log.info("TOKENS %s %s %s", kind, model or "", json.dumps(usage, separators=(",", ":")))
         acc = _USAGE.get()
         if acc is not None:
-            acc["prompt"] += int(usage.get("prompt_tokens") or 0)
-            acc["completion"] += int(usage.get("completion_tokens") or 0)
-            acc["calls"] += 1
+            p, c = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
+            with _USAGE_LOCK:
+                acc["prompt"] += p
+                acc["completion"] += c
+                acc["calls"] += 1
+                if "models" in acc:
+                    m = acc["models"].setdefault(model or "?", {"prompt": 0, "completion": 0, "calls": 0})
+                    m["prompt"] += p
+                    m["completion"] += c
+                    m["calls"] += 1
 
 
 # --- Azure OpenAI (v1 API) -----------------------------------------------------
@@ -131,16 +162,17 @@ def _openai_headers() -> dict[str, str]:
     return {**_bearer("https://cognitiveservices.azure.com/.default"), "Content-Type": "application/json"}
 
 
-def embed(texts: list[str], batch_size: int = 64) -> list[list[float]]:
-    """Embeddingy po dávkách (API bere max 2048 vstupů, držíme se níž)."""
+def embed(texts: list[str], batch_size: int = 64, dimensions: int | None = None) -> list[list[float]]:
+    """Embeddingy po dávkách (API bere max 2048 vstupů, držíme se níž).
+    `dimensions` – kratší vektory (text-embedding-3-*), např. pro shlukování otázek ve statistikách."""
     out: list[list[float]] = []
     for i in range(0, len(texts), batch_size):
         batch = texts[i:i + batch_size]
         r = _check("OpenAI embeddings", _request(
             "OpenAI embeddings", "POST", f"{OPENAI_ENDPOINT}/openai/v1/embeddings", _openai_headers,
-            json={"model": EMBEDDING_DEPLOYMENT, "input": batch}))
+            json={"model": EMBEDDING_DEPLOYMENT, "input": batch, **({"dimensions": dimensions} if dimensions else {})}))
         body = r.json()
-        _log_usage("embedding", body.get("usage"))
+        _log_usage("embedding", body.get("usage"), EMBEDDING_DEPLOYMENT)
         out.extend(d["embedding"] for d in sorted(body["data"], key=lambda d: d["index"]))
     return out
 
@@ -156,7 +188,7 @@ def chat(messages: list[dict], max_completion_tokens: int = 4000, deployment: st
         "OpenAI chat", "POST", f"{OPENAI_ENDPOINT}/openai/v1/chat/completions", _openai_headers, timeout=180,
         json={"model": deployment or CHAT_DEPLOYMENT, "messages": messages, "max_completion_tokens": max_completion_tokens}))
     body = r.json()
-    _log_usage("chat", body.get("usage"))
+    _log_usage("chat", body.get("usage"), deployment or CHAT_DEPLOYMENT)
     return body["choices"][0]["message"]["content"] or ""
 
 
@@ -175,7 +207,7 @@ def chat_stream(messages: list[dict], max_completion_tokens: int = 4000) -> Iter
             if data == "[DONE]":
                 break
             chunk = json.loads(data)
-            _log_usage("chat", chunk.get("usage"))
+            _log_usage("chat", chunk.get("usage"), CHAT_DEPLOYMENT)
             for choice in chunk.get("choices", []):
                 piece = (choice.get("delta") or {}).get("content")
                 if piece:
@@ -228,6 +260,10 @@ def index_definition(vector_dimensions: int, index: str | None = None, analyzer:
             {"name": "valid_from", "type": "Edm.DateTimeOffset", "filterable": True, "sortable": True,
              "facetable": True},
             {"name": "is_card", "type": "Edm.Boolean", "filterable": True, "facetable": True},
+            # Záznam schválených změn předpisu (app/zmeny_rag.py): úsek chunk −2, datum schválení pro filtr „změnilo se v září“
+            {"name": "is_changes", "type": "Edm.Boolean", "filterable": True, "facetable": True},
+            {"name": "changes_approved_at", "type": "Edm.DateTimeOffset", "filterable": True, "sortable": True},
+            {"name": "changes_verified", "type": "Edm.Boolean", "filterable": True, "facetable": True},
             {"name": "doc_meta", "type": "Edm.String", "searchable": False, "filterable": False,
              "facetable": False, "sortable": False},
             # Vektor úseku. stored + retrievable = vektor se uloží i vrací (náhled indexu, portál, ladění).
