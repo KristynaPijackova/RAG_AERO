@@ -915,6 +915,8 @@ function checkHtml(meta) {
 }
 
 const ICONS = {
+  word: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>',
+  print: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="7"/></svg>',
   copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
   up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v11H3V10h4zM7 10l4-8a3 3 0 0 1 3 3v4h6a2 2 0 0 1 2 2.3l-1.4 8A2 2 0 0 1 18.6 21H7"/></svg>',
   down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 14V3h4v11h-4zM17 14l-4 8a3 3 0 0 1-3-3v-4H4a2 2 0 0 1-2-2.3l1.4-8A2 2 0 0 1 5.4 3H17"/></svg>',
@@ -930,8 +932,71 @@ document.addEventListener("click", e => {
   $("q").value = b.dataset.ask; $("form").requestSubmit();
 });
 
+// --- Export odpovědi: kopírování se zdroji, Word (/api/export/docx), tisk / PDF ---
+function usedCites(msg) {
+  const all = msg._cites || [], nums = new Set(cited(msg.dataset.answer || ""));
+  const used = all.filter(c => nums.has(c.n));
+  return used.length ? used : all;
+}
+function citeLine(c) {
+  const name = c.title || c.source, code = c.code && !String(name).includes(c.code) ? c.code + " – " : "";
+  const extra = [c.source && c.source !== name ? "soubor " + c.source : "", c.page && !c.card ? "str. " + c.page : "",
+                 c.validity?.label ? "⚠ " + c.validity.label : ""].filter(Boolean).join(", ");
+  return `[${c.n}] ${code}${name}${extra ? ` (${extra})` : ""}`;
+}
+function answerWarnings(msg) {
+  const nums = new Set(cited(msg.dataset.answer || "")), out = [];
+  for (const c of msg._cites || []) if (c.validity && nums.has(c.n)) out.push(`${c.source}: ${c.validity.label}`);
+  return [...new Set(out)];
+}
+function exportHtml(msg) {
+  const q = msg.dataset.question || "", cites = usedCites(msg), warn = answerWarnings(msg);
+  return `<h1>Odpověď asistenta nad dokumenty</h1><p class="when">${new Date().toLocaleString("cs-CZ")}</p>` +
+    `<h2>Otázka</h2><p>${esc(q)}</p><h2>Odpověď</h2>${render(msg.dataset.answer || "")}` +
+    warn.map(w => `<p class="warn">⚠ ${esc(w)}</p>`).join("") +
+    (cites.length ? `<h2>Zdroje</h2><ol class="src">${cites.map(c => `<li>${esc(citeLine(c))}` +
+      (c.snippet ? `<div class="snip">${esc(c.snippet)}</div>` : "") + `</li>`).join("")}</ol>` : "") +
+    `<p class="disc">Odpověď vygeneroval AI asistent z úryvků firemních dokumentů. Před použitím ji ověřte v platném znění citovaného předpisu.</p>`;
+}
+async function copyAnswer(msg) {
+  const cites = usedCites(msg);
+  const text = (msg.dataset.answer || "") + (cites.length ? "\n\nZdroje:\n" + cites.map(citeLine).join("\n") : "");
+  if (window.ClipboardItem) {
+    const html = render(msg.dataset.answer || "") + (cites.length ? `<p><b>Zdroje:</b></p><ul>${cites.map(c => `<li>${esc(citeLine(c))}</li>`).join("")}</ul>` : "");
+    await navigator.clipboard.write([new ClipboardItem({ "text/plain": new Blob([text], { type: "text/plain" }),
+                                                         "text/html": new Blob([html], { type: "text/html" }) })]);
+  } else await navigator.clipboard.writeText(text);
+}
+async function exportAnswer(msg, kind, btn) {
+  if (kind === "print") {
+    const w = window.open("", "_blank");
+    if (!w) { alert("Prohlížeč zablokoval nové okno – povolte vyskakovací okna pro tuto stránku."); return; }
+    w.document.write(`<!DOCTYPE html><html lang="cs"><head><meta charset="utf-8"><title>Odpověď asistenta</title><style>
+      body{font:14px/1.5 Calibri,Segoe UI,Arial,sans-serif;max-width:760px;margin:32px auto;color:#111;padding:0 16px}
+      h1{font-size:20px;margin:0}h2{font-size:15px;margin:20px 0 6px}.when{color:#666;font-size:12px;margin:2px 0 0}
+      .cite{font-weight:600}.warn{color:#9a6700}.src li{margin-bottom:6px}.snip{font-style:italic;font-size:12px;color:#444}
+      .disc{margin-top:24px;font-size:11px;color:#666;border-top:1px solid #ddd;padding-top:8px}
+      @media print{body{margin:0 auto}}</style></head><body>${exportHtml(msg)}</body></html>`);
+    w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const r = await fetch("/api/export/docx", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: msg.dataset.question || "", answer: msg.dataset.answer || "",
+                             citations: (msg._cites || []).map(({ text, ...c }) => c), warnings: answerWarnings(msg) }) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "HTTP " + r.status);
+    const name = /filename=([^;]+)/.exec(r.headers.get("Content-Disposition") || "")?.[1] || "odpoved.docx";
+    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(await r.blob()), download: name });
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (err) { alert("Export do Wordu se nepovedl: " + (err.message || err)); }
+  btn.disabled = false;
+}
+
 function feedbackHtml() {
-  return `<div class="fb"><button data-copy title="Kopírovat odpověď" aria-label="Kopírovat odpověď">${ICONS.copy}</button>` +
+  return `<div class="fb"><button data-copy title="Kopírovat odpověď se zdroji" aria-label="Kopírovat odpověď se zdroji">${ICONS.copy}</button>` +
+    `<button data-export="docx" title="Stáhnout jako Word" aria-label="Stáhnout jako Word">${ICONS.word}</button>` +
+    `<button data-export="print" title="Tisk / uložit jako PDF" aria-label="Tisk / uložit jako PDF">${ICONS.print}</button>` +
     `<button data-fb="up" title="Dobrá odpověď" aria-label="Dobrá odpověď">${ICONS.up}</button>` +
     `<button data-fb="down" title="Špatná odpověď" aria-label="Špatná odpověď">${ICONS.down}</button></div>`;
 }
@@ -1043,9 +1108,10 @@ $("messages").addEventListener("click", async e => {
   const btn = e.target.closest?.(".fb button"); if (!btn) return;
   const msg = btn.closest(".msg");
   if (btn.dataset.copy !== undefined) {
-    try { await navigator.clipboard.writeText(msg.dataset.answer || ""); btn.classList.add("on"); setTimeout(() => btn.classList.remove("on"), 1200); } catch {}
+    try { await copyAnswer(msg); btn.classList.add("on"); setTimeout(() => btn.classList.remove("on"), 1200); } catch {}
     return;
   }
+  if (btn.dataset.export) { exportAnswer(msg, btn.dataset.export, btn); return; }
   const rating = btn.dataset.fb;
   msg.querySelectorAll(".fb button[data-fb]").forEach(b => b.classList.toggle("on", b === btn));
   msg.querySelector(".fb-why")?.remove();

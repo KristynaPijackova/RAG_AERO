@@ -124,6 +124,13 @@ class ChatRequest(BaseModel):
     conversation_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{8,64}$")   # uložit do historie
 
 
+class ExportRequest(BaseModel):
+    question: str = Field(max_length=4000)
+    answer: str = Field(max_length=60000)
+    citations: list[dict] = Field(default_factory=list, max_length=60)
+    warnings: list[str] = Field(default_factory=list, max_length=20)
+
+
 class FeedbackRequest(BaseModel):
     question: str
     answer: str
@@ -901,6 +908,17 @@ def nahled_documents(index: str, source: str | None = None, doc_type: str | None
     except Exception as e:
         log.exception("nahled documents")
         raise HTTPException(502, str(e))
+
+
+@app.post("/api/export/docx")
+def export_docx(req: ExportRequest):
+    """Odpověď (jak ji ukázal prohlížeč) jako Word – otázka, odpověď, varování, citované zdroje."""
+    from datetime import datetime
+    from . import export
+    data = export.answer_docx(req.question, req.answer, req.citations, warnings=req.warnings)
+    name = f"odpoved_{datetime.now():%Y-%m-%d_%H%M}.docx"
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": f"attachment; filename={name}"})
 
 
 @app.post("/api/feedback")
