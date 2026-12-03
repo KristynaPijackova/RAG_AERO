@@ -539,9 +539,45 @@ def delete_set(sid: str, st=None) -> bool:
     meta = load_set(sid, st)
     if not meta:
         return False
-    st.delete(meta["original"])
+    if meta.get("original"):                     # sada založená ze zpětné vazby originál nemá
+        st.delete(meta["original"])
     st.delete(f"sady/{sid}.json")
     return True
+
+
+FEEDBACK_SET = "zpetna-vazba"
+
+
+def add_scenario(sid: str | None, question: str, source_text: str = "", rubric: str = "", note: str = "",
+                 origin: dict | None = None, st=None) -> dict:
+    """Přidá otázku do sady (bez sid → sada „Zpětná vazba“, založí se sama). Vrací {"set", "id"}.
+    Stejný tvar jako řádek z XLSX (parse_scenarios); osnova se rozloží na body při běhu / tlačítkem."""
+    st = st or store()
+    question = " ".join((question or "").split())
+    if not question:
+        raise ValueError("Chybí otázka")
+    sid = sid or FEEDBACK_SET
+    meta = open_set(sid, st)
+    if meta is None:
+        if sid != FEEDBACK_SET:
+            raise ValueError(f"Sada {sid} neexistuje")
+        meta = {"id": sid, "filename": "Zpětná vazba (👎 z chatu)", "original": "", "uploaded": _now(),
+                "count": 0, "columns": {}, "warnings": [], "scenarios": []}
+    scen = meta.setdefault("scenarios", [])
+    if any(s["question"].strip().lower() == question.lower() for s in scen):
+        raise ValueError("Stejná otázka už v sadě je")
+    nums = [int(s["id"]) for s in scen if str(s.get("id", "")).isdigit()]
+    qid = str(max(nums, default=0) + 1)
+    sources = parse_sources(source_text)
+    typ = detect_type(question, rubric, sources)
+    scen.append({"id": qid, "question": question, "source_text": source_text.strip(), "sources": sources,
+                 "rubric": rubric.strip(), "type": typ, "verdict": expected_verdict(rubric) if typ == "ano_ne" else None,
+                 "facts": [], "follow_up": None, "note": note.strip(), "items": [], "items_source": None, "row": None,
+                 **({"origin": origin} if origin else {})})
+    meta["count"] = len(scen)
+    meta["updated"] = _now()
+    save_set_meta(meta, st)
+    return {"set": sid, "set_name": meta.get("filename") or sid, "id": qid}
 
 
 def indexed_sources() -> set[str]:

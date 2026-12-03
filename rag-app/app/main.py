@@ -564,6 +564,15 @@ class EvalRunRequest(BaseModel):
     answer_check: Literal["off", "flag", "fix"] | None = None
 
 
+class EvalFromFeedbackRequest(BaseModel):
+    key: str = Field(max_length=300)                       # z GET /api/eval/feedback
+    set_id: str | None = Field(default=None, max_length=80)  # prázdné = sada „Zpětná vazba“
+    question: str = Field(min_length=3, max_length=2000)
+    source_text: str = Field(default="", max_length=1000)  # předpis, např. „LP-SD-001E/2021 Provoz na ploše“
+    rubric: str = Field(default="", max_length=4000)       # co má správná odpověď obsahovat
+    note: str = Field(default="", max_length=1000)
+
+
 class EvalItemsRequest(BaseModel):
     items: list[str] = Field(max_length=20)
 
@@ -591,6 +600,25 @@ def eval_template():
     from . import evaluation
     return Response(evaluation.template_xlsx(), media_type=XLSX,
                     headers={"Content-Disposition": "attachment; filename=sablona_testovacich_scenaru.xlsx"})
+
+
+@app.get("/api/eval/feedback", dependencies=ADMIN)
+def eval_feedback(limit: int = Query(100, ge=1, le=500)):
+    """Odpovědi hodnocené 👎 napříč uživateli – kandidáti na testovací scénáře (bez jmen uživatelů)."""
+    try:
+        return {"items": history.feedback_candidates(limit), "backend": history.backend()}
+    except Exception as e:
+        log.exception("eval feedback")
+        raise HTTPException(502, str(e))
+
+
+@app.post("/api/eval/feedback", dependencies=ADMIN)
+def eval_feedback_add(req: EvalFromFeedbackRequest):
+    """Kandidát ze zpětné vazby → otázka v evaluační sadě; u záznamu odpovědi se poznamená, kam šla."""
+    res = _eval_call(lambda ev: ev.add_scenario(req.set_id, req.question, req.source_text, req.rubric, req.note,
+                                                origin={"feedback": req.key.partition("|")[2]}))
+    history.mark_in_eval(req.key, {"set": res["set"], "set_name": res["set_name"], "id": res["id"]})
+    return res
 
 
 @app.get("/api/eval/sets")

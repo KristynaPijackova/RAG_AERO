@@ -68,6 +68,10 @@ class MemoryStore:
         with self._lock:
             self._docs.pop((user, doc_id), None)
 
+    def rated(self, rating: str, limit: int) -> list[dict]:
+        out = [d for d in self._docs.values() if d.get("type") == "turn" and d.get("rating") == rating]
+        return sorted(out, key=lambda d: d.get("rated") or d.get("ts") or "", reverse=True)[:limit]
+
 
 class CosmosStore:
     """Cosmos DB přes SDK azure-cosmos a managed identitu aplikace (DefaultAzureCredential, žádné klíče)."""
@@ -97,6 +101,12 @@ class CosmosStore:
     def turns(self, user: str, conv_id: str) -> list[dict]:
         q = "SELECT * FROM c WHERE c.type = 'turn' AND c.convId = @id ORDER BY c.turn"
         return list(self._c.query_items(q, parameters=[{"name": "@id", "value": conv_id}], partition_key=user))
+
+    def rated(self, rating: str, limit: int) -> list[dict]:
+        """Hodnocené odpovědi všech uživatelů (dotaz přes partition – jen pro admina, řídce)."""
+        q = ("SELECT TOP @n * FROM c WHERE c.type = 'turn' AND c.rating = @r ORDER BY c.ts DESC")
+        return list(self._c.query_items(q, parameters=[{"name": "@n", "value": limit}, {"name": "@r", "value": rating}],
+                                        enable_cross_partition_query=True))
 
     def delete(self, user: str, doc_id: str) -> None:
         from azure.cosmos import exceptions
@@ -192,5 +202,44 @@ def set_rating(user: str, conv_id: str, turn: int, rating: str, comment: str | N
     if not doc:
         return False
     doc.update(rating=rating, comment=comment, reason=reason, reason_document=document, rated=_now())
+    st.upsert(doc)
+    return True
+
+
+# =============================================================================
+# Zpětná vazba → evaluační sada (stránka /evaluace, jen admin)
+# =============================================================================
+
+REASONS = {"wrong_info": "správný dokument, špatná / neúplná informace", "wrong_doc": "špatný dokument",
+           "missing": "odpověď chybí, i když v dokumentech je", "other": "jiné"}
+
+
+def feedback_candidates(limit: int = 100) -> list[dict]:
+    """Odpovědi hodnocené 👎 (nejnovější první) jako kandidáti na testovací scénáře. Jméno uživatele se nevrací;
+    `key` = „userId|id záznamu“ pro mark_in_eval. U navazující otázky `standalone` = samostatný přepis otázky."""
+    out = []
+    for t in store().rated("down", limit):
+        q = t.get("query") or {}
+        cited = []
+        for c in t.get("citations") or []:
+            if c.get("source") and c["source"] not in cited:
+                cited.append(c["source"])
+        out.append({"key": f"{t.get('userId')}|{t.get('id')}", "ts": t.get("rated") or t.get("ts"),
+                    "question": t.get("question") or "", "answer": t.get("answer") or "",
+                    "standalone": q.get("query") if q.get("follow_up") else None, "turn": t.get("turn"),
+                    "reason": t.get("reason"), "reason_label": REASONS.get(t.get("reason") or "", ""),
+                    "document": t.get("reason_document"), "comment": t.get("comment"), "cited": cited[:5],
+                    "eval": t.get("eval")})
+    return out
+
+
+def mark_in_eval(key: str, info: dict) -> bool:
+    """Poznamená u záznamu odpovědi, do které sady a pod jakým číslem byla převzata."""
+    user, _, doc_id = key.partition("|")
+    st = store()
+    doc = st.get(user, doc_id) if user and doc_id else None
+    if not doc:
+        return False
+    doc["eval"] = info
     st.upsert(doc)
     return True

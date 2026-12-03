@@ -80,6 +80,14 @@
   .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
   .tabs button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
   textarea { width: 100%; min-height: 110px; font-size: 13.5px; }
+  .fb-item { border: 1px solid var(--border); border-radius: 12px; margin: 8px 0; }
+  .fb-item > summary { cursor: pointer; padding: 9px 12px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 14px; }
+  .fb-item > summary .q { font-weight: 600; flex: 1 1 320px; }
+  .fb-body { padding: 0 12px 12px; display: grid; gap: 8px; }
+  .fb-body .ans { white-space: pre-wrap; max-height: 180px; overflow: auto; font-size: 13px; background: var(--bg);
+    border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; }
+  .fb-body textarea { min-height: 70px; }
+  .fb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; }
   .muted { color: var(--muted); }
   [hidden] { display: none !important; }
   @media (max-width: 700px) { .hide-sm { display: none; } }
@@ -107,6 +115,17 @@
     <div id="upStatus" class="hint" role="status"></div>
     <div class="tbl"><table><thead><tr><th>Sada</th><th class="num">Otázek</th><th class="hide-sm">Nahráno</th><th style="text-align:right">Akce</th></tr></thead>
       <tbody id="sets"><tr><td colspan="4" class="muted">Načítám…</td></tr></tbody></table></div>
+  </section>
+
+  <!-- 1b. Kandidáti ze zpětné vazby (jen admin) -->
+  <section class="card admin-only" aria-labelledby="hFb">
+    <div class="row between"><h2 id="hFb">Kandidáti ze zpětné vazby 👎</h2>
+      <div class="row"><label class="check"><input type="checkbox" id="fbHideDone" checked> Skrýt převzaté</label>
+        <button class="btn" id="fbReload">Obnovit</button></div></div>
+    <p class="hint">Odpovědi, které uživatelé v chatu označili 👎, i s důvodem a komentářem. Jména uživatelů se nezobrazují.
+      Doplňte, co má správná odpověď obsahovat, a otázka se přidá do sady – příští běh evaluace ukáže, jestli je opravená.
+      U navazující otázky je předvyplněný její samostatný přepis (scénář se pokládá bez předchozí konverzace).</p>
+    <div id="fbList" class="muted">Načítám…</div>
   </section>
 
   <!-- 2. Detail sady -->
@@ -193,7 +212,7 @@ const pct = x => x == null ? "–" : Math.round(x * 100) + " %";
 const VERD = { spravne: "správně", castecne: "částečně", spatne: "špatně", chyba: "chyba" };
 const vchip = v => `<span class="chip v-${v || "none"}">${VERD[v] || "–"}</span>`;
 const MARK = { ano: "✓ ano", castecne: "◐ částečně", ne: "✕ ne" };
-let TYPES = {}, CFG = {}, curSet = null, curRun = null, resFilter = "problem", pollTimer = null;
+let TYPES = {}, CFG = {}, SETS = [], FB = [], curSet = null, curRun = null, resFilter = "problem", pollTimer = null;
 async function api(path, opts = {}) {
   const r = await fetch(path, opts);
   const body = await r.json().catch(() => ({}));
@@ -207,6 +226,7 @@ const when = iso => iso ? new Date(iso).toLocaleString("cs-CZ", { day: "numeric"
 async function loadSets() {
   try {
     const r = await api("/api/eval/sets");
+    SETS = r.sets.filter(s => s.parsed); drawFeedback();
     $("judgeModel").textContent = `(${r.judge_model})`;
     $("sets").innerHTML = r.sets.length ? r.sets.map(s => `<tr>
         <td><b>${esc(s.filename)}</b>${s.parsed ? "" : ' <span class="muted">· z úložiště, načte se při otevření</span>'}
@@ -470,6 +490,59 @@ $("compareBtn").addEventListener("click", async () => {
   } catch (e) { alert(e.message); }
 });
 $("cmpClose").addEventListener("click", () => { $("cmpCard").hidden = true; });
+
+// ---------- zpětná vazba 👎 → scénáře ----------
+async function loadFeedback() {
+  if (document.documentElement.dataset.role !== "admin") return;
+  try {
+    const r = await api("/api/eval/feedback?limit=200");
+    FB = r.items; drawFeedback();
+    if (r.backend === "memory") $("fbList").insertAdjacentHTML("afterbegin",
+      '<p class="hint">⚠ Historie je jen v paměti aplikace (bez Cosmos DB) – po restartu se hodnocení ztratí.</p>');
+  } catch (e) { $("fbList").innerHTML = `<span style="color:var(--error)">${esc(e.message)}</span>`; }
+}
+function drawFeedback() {
+  if (!$("fbList") || !FB) return;
+  const items = FB.filter(f => !($("fbHideDone").checked && f.eval));
+  if (!items.length) { $("fbList").innerHTML = `<p class="muted">${FB.length ? "Všechny 👎 už jsou převzaté do sad." : "Zatím žádná odpověď s 👎."}</p>`; return; }
+  const setOpts = sel => [`<option value="">Zpětná vazba (👎 z chatu)${SETS.some(s => s.id === "zpetna-vazba") ? "" : " – nová sada"}</option>`,
+    ...SETS.filter(s => s.id !== "zpetna-vazba").map(s => `<option value="${esc(s.id)}"${s.id === sel ? " selected" : ""}>${esc(s.filename)}</option>`)].join("");
+  $("fbList").innerHTML = items.map(f => {
+    const i = FB.indexOf(f), doc = f.document || f.cited[0] || "";
+    const done = f.eval ? `<span class="chip v-spravne">✓ v sadě ${esc(f.eval.set_name || f.eval.set)} · #${esc(f.eval.id)}</span>` : "";
+    return `<details class="fb-item"><summary><span class="muted">${when(f.ts)}</span><span class="q">${esc(f.question)}</span>
+        ${f.reason_label ? `<span class="chip v-castecne">${esc(f.reason_label)}</span>` : ""}${done}</summary>
+      <div class="fb-body">
+        ${f.comment ? `<div><b>Komentář:</b> ${esc(f.comment)}</div>` : ""}
+        <div><b>Odpověď chatbota</b>${f.cited.length ? ` <span class="muted">· citoval ${f.cited.map(esc).join(", ")}</span>` : ""}
+          <div class="ans">${esc(f.answer)}</div></div>
+        ${f.eval ? "" : `<div class="fb-grid">
+          <label class="field">Otázka pro scénář<input data-fb="question" value="${esc(f.standalone || f.question)}"></label>
+          <label class="field">Předpis (kód nebo název)<input data-fb="source" value="${esc(doc)}"></label>
+          <label class="field">Do sady<select data-fb="set">${setOpts("")}</select></label></div>
+        <label class="field">Co má správná odpověď obsahovat (body osnovy, každý na řádek)
+          <textarea data-fb="rubric" placeholder="např. vjezd v noci schvaluje dispečer plochy; nutné ohlášení předem">${esc(f.comment || "")}</textarea></label>
+        <div class="row"><button class="btn primary small" data-fb-add="${i}">Přidat do sady</button><span class="hint" data-fb-status></span></div>`}
+      </div></details>`;
+  }).join("");
+}
+$("fbList").addEventListener("click", async e => {
+  const b = e.target.closest("[data-fb-add]"); if (!b) return;
+  const f = FB[+b.dataset.fbAdd], box = b.closest(".fb-body"), val = k => box.querySelector(`[data-fb="${k}"]`).value.trim();
+  const st = box.querySelector("[data-fb-status]");
+  if (!val("rubric")) { st.textContent = "Doplňte, co má správná odpověď obsahovat – bez toho se hodnotí jen vyhledávání."; if (!confirm("Přidat bez osnovy odpovědi?")) return; }
+  b.disabled = true; st.textContent = "Přidávám…";
+  try {
+    const r = await api("/api/eval/feedback", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key: f.key, set_id: val("set") || null, question: val("question"), source_text: val("source"),
+                             rubric: val("rubric"), note: `Ze zpětné vazby 👎 ${when(f.ts)}` + (f.reason_label ? ` – ${f.reason_label}` : "") }) });
+    f.eval = { set: r.set, set_name: r.set_name, id: r.id };
+    await loadSets(); drawFeedback();
+  } catch (err) { b.disabled = false; st.innerHTML = `<span style="color:var(--error)">✕ ${esc(err.message)}</span>`; }
+});
+$("fbReload").addEventListener("click", loadFeedback);
+$("fbHideDone").addEventListener("change", drawFeedback);
+window.ME?.then?.(loadFeedback) ?? setTimeout(loadFeedback, 500);
 
 loadConfig(); loadSets(); loadRuns();
 </script>
