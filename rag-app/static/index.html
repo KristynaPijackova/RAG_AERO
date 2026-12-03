@@ -155,6 +155,10 @@
 
   /* Vstup */
   .composer-wrap { padding: 0 16px 14px; }
+  #depthBar { display: flex; gap: 6px; max-width: 768px; margin: 6px auto 0; font-size: 12.5px; }
+  #depthBar label { border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; cursor: pointer; color: var(--muted); }
+  #depthBar label:has(input:checked) { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+  #depthBar input { display: none; }
   #scope { display: none; align-items: center; gap: 8px; max-width: 768px; margin: 0 auto 8px; padding: 6px 8px 6px 12px;
     border: 1px solid var(--border); border-radius: 999px; background: var(--accent-soft); font-size: 13px; width: fit-content; }
   #scope.on { display: flex; }
@@ -355,6 +359,11 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
         </button>
       </form>
+      <div id="depthBar" role="radiogroup" aria-label="Hloubka hledání">
+        <label title="Běžné vyhledávání bez smyček a bez volání modelu navíc – jen useknutý úsek se doplní o pokračování. Nejrychlejší."><input type="radio" name="depth" value="fast"> ⚡ Rychlé</label>
+        <label title="Model zkontroluje, jestli úryvky odpovídají; když je text useknutý nebo je úryvek o něčem podobném (SEVER místo JIH), dohledá okolí a chybějící část dokumentu. Při hledání v jednom dokumentu ho projde celý. Pomalejší, 1–3 volání modelu navíc."><input type="radio" name="depth" value="thorough"> 🔬 Důkladné</label>
+        <input type="hidden" id="depth">
+      </div>
       <p class="disclaimer">Odpovědi generuje umělá inteligence (Azure OpenAI) jen z nahraných dokumentů a mohou obsahovat chyby. Důležité informace ověřte ve zdroji.<span class="kbd"> Enter = odeslat, Shift+Enter = nový řádek.</span></p>
     </div>
   </main>
@@ -406,6 +415,12 @@
             <select id="neighbors"><option value="0">ne</option><option value="1">±1</option><option value="2">±2</option></select></div>
           <label class="check" title="Vyhledá širší výběr kandidátů a chat model je seřadí podle toho, zda odpovídají na otázku (0–3). Nesouvisející vyřadí. Jedno volání modelu navíc.">
             <input type="checkbox" id="llmRerank"> Přeřadit výsledky jazykovým modelem (LLM rerank)</label>
+          <div class="field" title="Když nalezený úsek vypadá useknutý (končí dvojtečkou, uprostřed věty), přidá se pokračování z dokumentu. „Model posoudí“ navíc zkontroluje, jestli úryvky odpovídají – když je dokument správný, ale úryvek o něčem podobném (parkoviště SEVER místo JIH), dohledá chybějící část v tomtéž dokumentu. 1–2 volání modelu navíc.">
+            <label for="explore">Dohledat okolí</label>
+            <select id="explore"><option value="">podle hloubky hledání</option><option value="llm">model posoudí</option><option value="cut">jen useknuté úseky</option><option value="off">ne</option></select></div>
+          <div class="field" title="Při hledání jen v jednom dokumentu (🔎): když se dokument vejde do kontextu modelu, projdou se všechny jeho úseky (bez vyhledávání), model vytáhne ty, které k otázce patří, a z nich odpoví. Hodí se na výčty („všechny lhůty“). Velký dokument = víc paralelních volání; nad limit se použije běžné vyhledávání.">
+            <label for="docScanMode">Jeden dokument: projít celý</label>
+            <select id="docScanMode"><option value="">podle hloubky hledání</option><option value="auto">ano, když se vejde</option><option value="off">ne, jen vyhledávat</option></select></div>
           <div class="field" title="Po vygenerování chat model ověří, že tvrzení v odpovědi jsou v úryvcích a citace [n] sedí. Označit = jen upozorní; Opravit = tvrzení bez opory odstraní/opraví (původní znění zůstane v detailu). 1–2 volání modelu navíc.">
             <label for="answerCheck">Kontrola odpovědi</label>
             <select id="answerCheck"><option value="off">ne</option><option value="flag">označit</option><option value="fix">opravit</option></select></div>
@@ -658,7 +673,7 @@ document.querySelectorAll("dialog.dlg").forEach(d => d.addEventListener("click",
 
 // --- Nastavení (výchozí hodnoty z /api/config, volby uživatele v localStorage) ---
 const SETTINGS = ["mode", "topk", "docType", "stream", "debug", "strategy", "size", "overlap",
-                  "rewrite", "vweight", "minscore", "enrich", "expandRefs", "neighbors", "llmRerank", "answerCheck"];
+                  "rewrite", "vweight", "minscore", "enrich", "expandRefs", "neighbors", "llmRerank", "answerCheck", "docScanMode", "explore", "depth"];
 let STRATEGIES = [], CFG = {};
 
 // Popisek a jednotka podle strategie (u "tokens" je délka v tokenech)
@@ -708,6 +723,8 @@ async function loadConfig() {
     if (!("expandRefs" in saved)) $("expandRefs").checked = !!c.expand_refs;
     if (!saved.neighbors) $("neighbors").value = String(c.neighbors || 0);
     if (!("llmRerank" in saved)) $("llmRerank").checked = !!c.llm_rerank;
+    if (!saved.depth) $("depth").value = c.depth || "thorough";
+    syncDepth();
     if (!saved.answerCheck) $("answerCheck").value = c.answer_check || "off";
     updateStrategyUi(false);
     if (!saved.size) $("size").value = $("sizeLabel").textContent.includes("tokeny") ? c.chunk_tokens : c.chunk_chars;
@@ -758,6 +775,13 @@ $("docs").addEventListener("click", e => {
   if (src) setScope(src);
 });
 
+// --- Hloubka hledání (⚡ rychlé / 🔬 důkladné) – radio tlačítka zrcadlí skryté pole #depth (ukládá se s nastavením) ---
+function syncDepth() { document.querySelectorAll('#depthBar input[name="depth"]').forEach(r => r.checked = r.value === $("depth").value); }
+$("depthBar").addEventListener("change", e => {
+  if (e.target.name !== "depth") return;
+  $("depth").value = e.target.value; saveSettings();
+});
+
 // --- Chat ---
 function chatBody(question) {
   return JSON.stringify({ question, history, mode: $("mode").value, top_k: +$("topk").value || null,
@@ -767,11 +791,34 @@ function chatBody(question) {
                           min_reranker_score: $("minscore").value === "" ? null : +$("minscore").value,
                           expand_refs: $("expandRefs").checked, source: scope,
                           neighbors: +$("neighbors").value || 0, llm_rerank: $("llmRerank").checked,
-                          answer_check: $("answerCheck").value || null, conversation_id: convId });
+                          answer_check: $("answerCheck").value || null, doc_scan: $("docScanMode").value || null,
+                          explore: $("explore").value || null, depth: $("depth").value || null,
+                          conversation_id: convId });
 }
 
 // Jak se otázka vyložila: navazuje na předchozí? hledáno jako… (režim auto / off / llm)
+function docScanHtml(d) {
+  if (!d) return "";
+  if (d.status === "ok") return `<div class="qinfo"><b>📖 Prošel jsem celý dokument</b> · ${d.chunks} úseků (~${Math.round(d.tokens / 1000)}k tokenů), ` +
+    `${d.calls} ${d.calls === 1 ? "volání" : "volání paralelně"} → ${d.relevant} relevantních` +
+    (d.dropped ? `, do odpovědi ${d.used} (zbytek se nevešel)` : "") + `</div>`;
+  return `<div class="qinfo">Celý dokument se neprošel – ${esc(d.reason || d.status)}; použito běžné vyhledávání</div>`;
+}
+function exploreHtml(x) {
+  if (!x || !x.rounds || !x.rounds.length) return "";
+  const parts = x.rounds.map(r => r.kind === "useknuté" ? (r.added ? `pokračování useknutého textu +${r.added}` : "")
+    : r.error ? "posouzení selhalo"
+    : r.stav === "uplna" ? "model: úryvky stačí"
+    : r.stav === "nic" ? "model: úryvky nesouvisí"
+    : `model: ${r.stav === "jiny_objekt" ? "jiná věc než hledaná" : "neúplné"}${r.duvod ? ` (${esc(r.duvod)})` : ""}` +
+      (r.added ? ` → +${r.added}` : " → nic dalšího") +
+      (r.documents || []).map(d => ` · ${esc(d.source)}: ${esc(d.how)}${r.hledat ? ` „${esc(r.hledat)}“` : ""}`).join("")).filter(Boolean);
+  if (!parts.length) return "";
+  return `<div class="qinfo"><b>🧭 Dohledáno okolí${x.added ? ` (+${x.added} úseků)` : ""}</b> · ${parts.join(" · ")}</div>`;
+}
 function queryHtml(q) {
+  if (q && q.explore) return queryHtml({ ...q, explore: null }) + exploreHtml(q.explore);
+  if (q && q.doc_scan) return docScanHtml(q.doc_scan) + queryHtml({ ...q, doc_scan: null });
   if (!q || !q.method || q.method === "-") return "";
   if (q.follow_up) return `<div class="qinfo"><b>↪ Navazuje na předchozí otázku</b> · hledáno jako „${esc(q.query)}“` +
     (q.scoped && q.scoped.length ? ` · přednostně i v ${q.scoped.map(esc).join(", ")}` : "") +
@@ -798,7 +845,9 @@ function sourcesHtml(meta) {
       `<small>· ${cs.length} ${cs.length === 1 ? "úryvek" : cs.length < 5 ? "úryvky" : "úryvků"} · str. ${pages}</small>${view}${btn}</div>` +
       cs.map(c => `<div class="src" id="src-${c.n}"><b>[${c.n}]</b> strana ${c.page}` +
         (c.score != null ? ` · skóre ${(+c.score).toFixed(3)}` : "") +
-        (c.llm_score != null ? ` · LLM ${c.llm_score}/3` : "") + `<br>${esc(c.snippet)}` +
+        (c.llm_score != null ? ` · LLM ${c.llm_score}/3` : "") +
+        (c.explore ? ` · <i>dohledáno: ${esc(c.explore)}</i>` : "") +
+        (c.extract ? `<br><i>Výtah: ${esc(c.extract)}</i>` : "") + `<br>${esc(c.snippet)}` +
         `<div class="src-actions"><button type="button" class="view-btn" data-view-n="${c.n}">Zobrazit v dokumentu</button></div></div>`).join("");
   }).join("");
   const docs = groups.size;
@@ -858,6 +907,7 @@ async function askStream(question, pending) {
       else if (ev.type === "replace") text = ev.text;
       else if (ev.type === "check") meta = { ...meta, check: ev };
       else if (ev.type === "saved") meta = { ...meta, conversation: ev.conversation };
+      else if (ev.type === "status") { pending.innerHTML = TYPING.replace("Hledám v dokumentech…", esc(ev.text)); continue; }
       else if (ev.type === "error") throw new Error(ev.message);
       draw();
     }
@@ -1149,7 +1199,7 @@ document.addEventListener("click", e => {
 
 window.ME.then(r => { if (r.user) $("who").innerHTML = esc(r.user) +
   (r.role_label ? ` <span class="role-badge">${esc(r.role_label)}</span>` : ""); });
-restoreSettings();
+restoreSettings(); syncDepth();
 loadDocs();
 loadConfig().then(updatePill);
 loadHistory();

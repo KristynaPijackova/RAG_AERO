@@ -216,6 +216,20 @@ def index_definition(vector_dimensions: int, index: str | None = None, analyzer:
             # Verze originálu [název, ETag] – synchronizace s Blob Storage pozná změněné soubory (app/sync.py)
             {"name": "source_version", "type": "Edm.String", "searchable": False, "filterable": True,
              "facetable": True, "sortable": False},
+            # Karta dokumentu z úvodní strany (app/doc_meta.py). Číslo, garant, klíčová slova a účinnost má každý
+            # úsek dokumentu (filtry, fazety, fulltext); is_card = úsek „karta dokumentu“; doc_meta = celá karta
+            # jako JSON (jen u karty, jen pro zobrazení).
+            {"name": "doc_code", "type": "Edm.String", "searchable": True, "filterable": True, "facetable": True,
+             "sortable": True},
+            {"name": "doc_owner", "type": "Edm.String", "searchable": True, "filterable": True, "facetable": True,
+             **text_extra},
+            {"name": "doc_keywords", "type": "Collection(Edm.String)", "searchable": True, "filterable": True,
+             "facetable": True, **text_extra},
+            {"name": "valid_from", "type": "Edm.DateTimeOffset", "filterable": True, "sortable": True,
+             "facetable": True},
+            {"name": "is_card", "type": "Edm.Boolean", "filterable": True, "facetable": True},
+            {"name": "doc_meta", "type": "Edm.String", "searchable": False, "filterable": False,
+             "facetable": False, "sortable": False},
             # Vektor úseku. stored + retrievable = vektor se uloží i vrací (náhled indexu, portál, ladění).
             # Stojí to místo navíc; stored nejde u existujícího pole změnit – starý index je potřeba
             # přeindexovat (rag.reindex_all smaže index a vytvoří ho znovu s tímto schématem).
@@ -240,6 +254,7 @@ def index_definition(vector_dimensions: int, index: str | None = None, analyzer:
                 "prioritizedFields": {
                     "titleField": {"fieldName": "title"},
                     "prioritizedContentFields": [{"fieldName": "content"}],
+                    "prioritizedKeywordsFields": [{"fieldName": "doc_keywords"}],
                 },
             }],
         },

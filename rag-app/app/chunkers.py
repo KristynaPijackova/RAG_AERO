@@ -774,8 +774,12 @@ def enrich(doc: Document, chunks: list[Chunk], mode: str | None = None) -> list[
         raise ValueError(f"Neznámý režim obohacení: {mode} (povolené: {', '.join(cfg.ENRICH_MODES)})")
     if mode == "none":
         return chunks
+    code = (doc.meta or {}).get("code")                 # číslo předpisu z titulní strany (app/doc_meta.py)
+    title = f"{doc.title} ({code})" if code and code not in doc.title else doc.title
     for c in chunks:
-        c.meta["context"] = " › ".join(p for p in [doc.title, c.heading] if p)
+        if c.meta.get("card"):                           # karta dokumentu má kontext už z doc_meta
+            continue
+        c.meta["context"] = " › ".join(p for p in [title, c.heading] if p)
     if mode == "llm":
         if len(chunks) > cfg.ENRICH_MAX_CHUNKS:
             log.warning("%s: %d úseků > RAG_ENRICH_MAX_CHUNKS=%d, obohacuji jen názvem", doc.source, len(chunks),
@@ -784,6 +788,8 @@ def enrich(doc: Document, chunks: list[Chunk], mode: str | None = None) -> list[
         from . import azure_clients as az
         head = "\n".join(t for _, t in doc.pages)[:3000]
         for c in chunks:
+            if c.meta.get("card"):
+                continue
             try:
                 extra = az.chat([{"role": "system", "content": ENRICH_PROMPT},
                                  {"role": "user", "content": f"ZAČÁTEK DOKUMENTU „{doc.title}“:\n{head}\n\nÚSEK:\n{c.text}"}],

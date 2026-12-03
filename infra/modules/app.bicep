@@ -31,6 +31,8 @@ param storageBlobEndpoint string
 param keyVaultUri string
 @description('Endpoint Cosmos DB pro historii konverzací (prázdné = historie jen v paměti aplikace).')
 param cosmosEndpoint string = ''
+@description('Foundry/AIServices endpoint pro Document Intelligence a Content Understanding (prázdné = bez nich)')
+param docIntelEndpoint string = ''
 
 @description('Image webu. Napoprvé placeholder z MCR (ACR je zatím prázdné), pak <acr>.azurecr.io/web:tag')
 param webImage string = 'mcr.microsoft.com/k8se/quickstart:latest'
@@ -203,6 +205,8 @@ var commonEnv = [
   { name: 'AZURE_KEY_VAULT_URI', value: keyVaultUri }
   { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: appInsightsConnectionString }
   { name: 'AZURE_COSMOS_ENDPOINT', value: cosmosEndpoint }
+  { name: 'AZURE_DOCINTEL_ENDPOINT', value: docIntelEndpoint }
+  { name: 'AZURE_CU_ENDPOINT', value: docIntelEndpoint }
 ]
 
 var ipRules = [for (cidr, i) in allowedIpRanges: {

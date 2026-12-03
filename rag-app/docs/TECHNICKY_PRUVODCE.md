@@ -109,6 +109,30 @@ Nad `RAG_ENRICH_MAX_CHUNKS` úseků se automaticky použije jen `title`.
 
 📖 https://learn.microsoft.com/azure/architecture/ai-ml/guide/rag/rag-enrichment-phase
 
+### 3a. Karta dokumentu z úvodní strany (`app/doc_meta.py`)
+
+Údaje z titulní strany směrnice (číslo, úplný název, účel / o čem dokument je, rozsah platnosti, garant,
+schvalovatel, účinnost, verze, co ruší, klíčová slova) se vytáhnou jednou za dokument a použijí se:
+
+- **pole v indexu u každého úseku**: `doc_code`, `doc_owner`, `doc_keywords`, `valid_from` – filtry
+  (`--filter "doc_owner eq '…'"`, `valid_from ge 2025-01-01T00:00:00Z`), fazety, fulltext podle čísla předpisu,
+- **karta dokumentu** = jeden úsek navíc (`is_card eq true`, chunk −1) s textem shrnutí – najde se na otázky
+  „která směrnice řeší…“; stránka /dokumenty a `GET /api/documents/search?q=` prohledávají jen karty,
+- **název z titulní strany** místo názvu souboru a číslo předpisu v kontextu úseků i v hlavičce úryvku pro model.
+
+| `RAG_DOC_META` | Co dělá | Cena |
+|---|---|---|
+| `none` | nic (chování jako dřív) | 0 |
+| `rules` | regulární výrazy („Číslo směrnice:“, „Garant:“, „Účinnost“, „Účel“, „Rozsah platnosti“) | 0 |
+| `llm` (výchozí) | model vyplní kartu z prvních `RAG_DOC_META_CHARS` (6000) znaků, pravidla mu dají nápovědu a jsou záloha | 1 volání chatu na dokument |
+
+Karta se ukládá do `_rag-meta/<soubor>.json` v kontejneru dokumentů (s otiskem obsahu) – přeindexování model
+znovu nevolá. Ruční oprava (stránka Dokumenty → ⓘ Karta → Uložit, `PUT /api/documents/{název}/meta`) má
+přednost a přežije přeindexování. Dokumentům zaindexovaným před zavedením karty ji doplní tlačítko
+„Doplnit karty dokumentů“ nebo `python -m scripts.doc_meta --refresh` (bez nového chunkingu; nový název a číslo
+v kontextu úseků se do embeddingů dostanou až přeindexováním). `RAG_DOC_CARD=false` vypne úsek karty
+(pole zůstanou). Vyzkoušení na souboru bez Azure: `python -m scripts.doc_meta smernice.pdf --mode rules --card`.
+
 ## 4. Vyhledávání (`app/rag.py`)
 
 | Parametr | Frontend | Skript | Env | Co dělá |
@@ -122,7 +146,10 @@ Nad `RAG_ENRICH_MAX_CHUNKS` úseků se automaticky použije jen `title`.
 | jeden dokument | 🔎 u zdroje nebo v seznamu dokumentů | `--source` | – | další otázky jen v jedné směrnici (`source eq '…'`), zruší se ✕ |
 | kontrola odpovědi | Pokročilé → Kontrola odpovědi (ne / označit / opravit) | `--check flag\|fix` (ask, run_eval) | `RAG_ANSWER_CHECK` | po vygenerování ověří citace [n] a tvrzení proti úryvkům; `fix` tvrzení bez opory odstraní/opraví; 1–2 volání modelu navíc |
 | LLM rerank | Pokročilé → Přeřadit výsledky jazykovým modelem | `--llm-rerank` | `RAG_LLM_RERANK`, `RAG_LLM_RERANK_CANDIDATES`, `RAG_LLM_RERANK_MIN` | 15 kandidátů → chat model 0–3 → top k; vyřadí nesouvisející; 1 volání modelu navíc |
+| Průchod celým dokumentem | Pokročilé → Jeden dokument: projít ho celý (platí při 🔎 hledání v jednom dokumentu) | – | `RAG_DOC_SCAN` (auto/off), `RAG_DOC_SCAN_BATCH_TOKENS`, `RAG_DOC_SCAN_MAX_CALLS`, `RAG_DOC_SCAN_MIN_SCORE`, `RAG_DOC_SCAN_ANSWER_TOKENS` | místo vyhledávání se načtou všechny úseky dokumentu; vejdou-li se do `MAX_CALLS` dávek po `BATCH_TOKENS`, chat model v každé dávce (paralelně) označí relevantní úseky 0–3 s výtahem; úseky se skóre ≥ min. (nejlepší napřed, do `ANSWER_TOKENS`) dostane odpovídající model v pořadí dokumentu. Jinak běžné vyhledávání s filtrem. Cena: 1 volání na dávku (~100k tokenů) |
 | sousední úseky | Pokročilé → Sousední úseky | `--neighbors 1` | `RAG_NEIGHBORS`, `RAG_NEIGHBORS_TOP` | k prvním 3 výsledkům ±N sousedních úseků; pomáhá pevné délce a větám (postup uříznutý na hranici), u `structure*` ne |
+| hloubka hledání | přepínač ⚡ Rychlé / 🔬 Důkladné pod polem pro otázku | `--depth fast\|thorough` | `RAG_DEPTH` (výchozí thorough), `RAG_FAST_EXPLORE` | předvolba: fast = bez smyček a volání modelu navíc (dohledání okolí jen `cut`, jeden dokument se neprochází celý); thorough = `RAG_EXPLORE` (llm) + `RAG_DOC_SCAN` (auto). Výslovně nastavené „Dohledat okolí“ / „Jeden dokument: projít celý“ mají přednost |
+| dohledání okolí | Pokročilé → Dohledat okolí (ne / jen useknuté / model posoudí) | `--explore` | `RAG_EXPLORE` (off/cut/llm), `RAG_EXPLORE_TOP`, `_MAX_STEPS`, `_MAX_EXTRA`, `_ROUNDS`, `_MAX_DOCS`, `_SCAN_CALLS` | cut: úsek, který vypadá useknutý (dvojtečka, čárka, předložka na konci, začátek malým písmenem), doplní o další/předchozí úsek, dokud je i ten useknutý. llm: navíc model posoudí, jestli úryvky stačí – useknutá odpověď → sousední úseky; správný dokument, ale jiná věc (SEVER místo JIH) → dohledání v tomtéž dokumentu (malý celý průchodem, jinak hledáním). Až 2 kola, 1 volání modelu na kolo. Na rozdíl od „sousední úseky“ přidává jen tam, kde je důvod |
 | rodič | – | – | `RAG_USE_PARENT` | u parent_child poslat celou sekci |
 | sledování odkazů | Pokročilé → Dohledat odkazované články | `--expand-refs` | `RAG_EXPAND_REFS` | „podle § 6“, „viz článek 8“ → přidá odkazovanou část téže směrnice (s `structure*`) |
 

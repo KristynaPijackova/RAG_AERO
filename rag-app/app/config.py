@@ -72,6 +72,16 @@ ENRICH_MODES = ("none", "title", "llm")
 ENRICH = os.getenv("RAG_ENRICH", "title")
 ENRICH_MAX_CHUNKS = _int("RAG_ENRICH_MAX_CHUNKS", 300)
 
+# --- Metadata z úvodní strany (karta dokumentu, app/doc_meta.py) ------------------
+# none  – nic | rules – regulární výrazy („Číslo směrnice:“, „Garant:“, „Účinnost“, „Účel“…), zdarma
+# llm   – chat model vyplní kartu (číslo, název, o čem dokument je, rozsah, garant, účinnost, klíčová slova);
+#         1 volání na dokument, výsledek se ukládá do _rag-meta/ v úložišti a při přeindexování se znovu nepočítá
+DOC_META_MODES = ("none", "rules", "llm")
+DOC_META = os.getenv("RAG_DOC_META", "llm")
+DOC_META_CHARS = _int("RAG_DOC_META_CHARS", 6000)   # kolik znaků od začátku dokumentu se čte (titulní strana + úvod)
+# Karta dokumentu jako samostatný úsek v indexu (najde se na „která směrnice řeší…“, hledání na /dokumenty)
+DOC_CARD = _bool("RAG_DOC_CARD", True)
+
 # --- Vyhledávání -----------------------------------------------------------------
 # WORKSHOP: způsob vyhledávání a počet úryvků, které dostane model.
 # 📖 https://learn.microsoft.com/azure/architecture/ai-ml/guide/rag/rag-information-retrieval
@@ -115,6 +125,61 @@ LLM_RERANK = _bool("RAG_LLM_RERANK", False)
 LLM_RERANK_CANDIDATES = _int("RAG_LLM_RERANK_CANDIDATES", 15)
 LLM_RERANK_MIN = _int("RAG_LLM_RERANK_MIN", 1)
 LLM_RERANK_CHARS = _int("RAG_LLM_RERANK_CHARS", 900)
+# Průchod celým dokumentem („Ptát se jen v tomto dokumentu“, app/rag.py: doc_scan):
+#   auto – když je hledání omezené na jeden dokument a jeho úseky se vejdou do rozpočtu, model projde VŠECHNY
+#          úseky (bez vyhledávání), vytáhne ty, které k otázce patří, a z nich se odpoví. Velký dokument se
+#          rozdělí na dávky (každá = 1 volání, běží paralelně); když by dávek bylo víc než DOC_SCAN_MAX_CALLS,
+#          použije se běžné vyhledávání.
+#   off  – vždy běžné vyhledávání s filtrem na dokument
+# Proč: vyhledávání vrátí top k – u otázek typu „vyjmenuj všechny lhůty v této směrnici“ něco vynechá.
+DOC_SCAN_MODES = ("auto", "off")
+DOC_SCAN = os.getenv("RAG_DOC_SCAN", "auto")
+DOC_SCAN_BATCH_TOKENS = _int("RAG_DOC_SCAN_BATCH_TOKENS", 100_000)   # vstup jednoho extrakčního volání (gpt-5.1: 272k)
+DOC_SCAN_MAX_CALLS = _int("RAG_DOC_SCAN_MAX_CALLS", 4)                # víc dávek → běžné vyhledávání
+DOC_SCAN_MIN_SCORE = _int("RAG_DOC_SCAN_MIN_SCORE", 2)                # 3 = přímá odpověď, 2 = část/podmínka, 1 = téma
+DOC_SCAN_ANSWER_TOKENS = _int("RAG_DOC_SCAN_ANSWER_TOKENS", 30_000)   # kolik vytažených úseků dostane odpovídající model
+DOC_SCAN_PARALLEL = _int("RAG_DOC_SCAN_PARALLEL", 4)
+# Dohledání okolí (app/rag.py: explore) – po vyhledání (a po LLM rerank):
+#   off – nic
+#   cut – úsek, který vypadá useknutý (končí dvojtečkou/čárkou/uprostřed věty, začíná malým písmenem), se doplní
+#         o další/předchozí úsek; pokračuje se, dokud je i soused useknutý (bez modelu, 1 dotaz do indexu na krok)
+#   llm – cut + model posoudí, jestli úryvky stačí. Když je úryvek useknutý → okolní úseky; když je dokument
+#         správný, ale úryvek o něčem podobném (parkoviště SEVER místo JIH) → dohledá se v tomtéž dokumentu
+#         (malý dokument se projde celý, jinak hledání s filtrem). Max EXPLORE_ROUNDS kol, 1 volání modelu na kolo.
+EXPLORE_MODES = ("off", "cut", "llm")
+EXPLORE = os.getenv("RAG_EXPLORE", "llm")
+EXPLORE_TOP = _int("RAG_EXPLORE_TOP", 3)                 # u kolika prvních úseků hledat useknutí
+EXPLORE_MAX_STEPS = _int("RAG_EXPLORE_MAX_STEPS", 2)     # kolik úseků daleko jít jedním směrem
+EXPLORE_MAX_EXTRA = _int("RAG_EXPLORE_MAX_EXTRA", 8)     # nejvýš přidaných úseků celkem
+EXPLORE_ROUNDS = _int("RAG_EXPLORE_ROUNDS", 2)           # kol posouzení modelem (llm)
+EXPLORE_MAX_DOCS = _int("RAG_EXPLORE_MAX_DOCS", 2)       # v kolika dokumentech dohledávat „jinde v dokumentu“
+EXPLORE_SCAN_CALLS = _int("RAG_EXPLORE_SCAN_CALLS", 1)   # dokument projít celý, vejde-li se do N volání (0 = jen hledat)
+# Hloubka hledání – předvolba pro chat (přepínač ⚡ Rychlé / 🔬 Důkladné vedle pole pro otázku):
+#   fast     – bez smyček a bez volání modelu navíc: běžné vyhledávání, jen useknutý úsek se levně doplní
+#              o pokračování (RAG_FAST_EXPLORE, výchozí cut); jeden dokument se neprochází celý
+#   thorough – dohledání okolí s posouzením modelem (RAG_EXPLORE) a průchod celým dokumentem (RAG_DOC_SCAN)
+# Výslovně zadané explore / doc_scan (API, Pokročilé nastavení, CLI) mají před předvolbou přednost.
+DEPTH_MODES = ("fast", "thorough")
+DEPTH = os.getenv("RAG_DEPTH", "thorough")
+FAST_EXPLORE = os.getenv("RAG_FAST_EXPLORE", "cut")
+if DEPTH not in DEPTH_MODES:
+    raise ValueError(f"RAG_DEPTH musí být jedno z {DEPTH_MODES}, ne {DEPTH!r}")
+
+
+def depth_preset(depth: str | None) -> dict:
+    """{"explore", "doc_scan"} pro danou hloubku hledání."""
+    depth = depth or DEPTH
+    if depth not in DEPTH_MODES:
+        raise ValueError(f"Neznámá hloubka hledání: {depth} (povolené: {', '.join(DEPTH_MODES)})")
+    if depth == "fast":
+        return {"explore": FAST_EXPLORE if FAST_EXPLORE in ("off", "cut") else "cut", "doc_scan": "off"}
+    return {"explore": EXPLORE, "doc_scan": DOC_SCAN}
+
+
+if EXPLORE not in EXPLORE_MODES:
+    raise ValueError(f"RAG_EXPLORE musí být jedno z {EXPLORE_MODES}, ne {EXPLORE!r}")
+if DOC_SCAN not in DOC_SCAN_MODES:
+    raise ValueError(f"RAG_DOC_SCAN musí být jedno z {DOC_SCAN_MODES}, ne {DOC_SCAN!r}")
 # Kontrola odpovědi po vygenerování: ověří, že tvrzení mají oporu v úryvcích a citace [n] sedí.
 #   off  – bez kontroly
 #   flag – odpověď zůstane, pod ní „✓ ověřeno“ nebo „⚠ N tvrzení bez opory“ (1 volání modelu navíc)
@@ -161,6 +226,7 @@ def as_dict() -> dict:
         "chunk_tokens": CHUNK_TOKENS, "chunk_token_overlap": CHUNK_TOKEN_OVERLAP,
         "semantic_percentile": SEMANTIC_PERCENTILE, "parent_max_chars": PARENT_MAX_CHARS,
         "enrich": ENRICH, "enrich_modes": list(ENRICH_MODES),
+        "doc_meta": DOC_META, "doc_meta_modes": list(DOC_META_MODES), "doc_card": DOC_CARD,
         "search_mode": SEARCH_MODE, "search_modes": list(SEARCH_MODES),
         "top_k": TOP_K, "vector_k": VECTOR_K, "vector_weight": VECTOR_WEIGHT,
         "min_reranker_score": MIN_RERANKER_SCORE,
@@ -170,6 +236,11 @@ def as_dict() -> dict:
         "neighbors": NEIGHBORS, "neighbors_top": NEIGHBORS_TOP,
         "llm_rerank": LLM_RERANK, "llm_rerank_candidates": LLM_RERANK_CANDIDATES, "llm_rerank_min": LLM_RERANK_MIN,
         "answer_check": ANSWER_CHECK, "answer_check_modes": list(ANSWER_CHECK_MODES),
+        "doc_scan": DOC_SCAN, "doc_scan_batch_tokens": DOC_SCAN_BATCH_TOKENS,
+        "doc_scan_max_calls": DOC_SCAN_MAX_CALLS, "doc_scan_min_score": DOC_SCAN_MIN_SCORE,
+        "depth": DEPTH, "depth_modes": list(DEPTH_MODES),
+        "explore": EXPLORE, "explore_modes": list(EXPLORE_MODES), "explore_rounds": EXPLORE_ROUNDS,
+        "explore_max_extra": EXPLORE_MAX_EXTRA,
         "history_messages": HISTORY_MESSAGES, "history_backend": "cosmos" if COSMOS_ENDPOINT else "memory",
         "prompt_file": str(PROMPT_FILE),
     }

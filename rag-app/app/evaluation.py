@@ -547,7 +547,7 @@ def delete_set(sid: str, st=None) -> bool:
 def indexed_sources() -> set[str]:
     from . import rag
     try:
-        return {d["name"] for d in rag.list_documents()}
+        return {d["name"] for d in rag.list_documents(with_meta=False)}
     except Exception:
         return set()
 
@@ -568,7 +568,7 @@ def missing_documents(scenarios: list[dict], indexed: set[str]) -> list[dict]:
 # =============================================================================
 
 SEARCH_PARAMS = ("mode", "top_k", "rewrite", "vector_weight", "min_reranker_score", "expand_refs", "neighbors",
-                 "llm_rerank_on", "answer_check")
+                 "llm_rerank_on", "answer_check", "explore", "depth", "doc_scan")
 
 
 def create_run(sid: str, params: dict | None = None, label: str = "", judge_on: bool = True, limit: int | None = None,

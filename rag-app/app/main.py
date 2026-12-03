@@ -115,6 +115,9 @@ class ChatRequest(BaseModel):
     neighbors: int | None = Field(default=None, ge=0, le=3)    # sousední úseky ± N k nalezeným
     llm_rerank: bool | None = None         # přeřadit kandidáty chat modelem (0–3) a vyřadit nesouvisející
     answer_check: Literal["off", "flag", "fix"] | None = None   # kontrola odpovědi proti úryvkům
+    depth: Literal["fast", "thorough"] | None = None   # ⚡ rychlé (bez smyček) / 🔬 důkladné (dohledávání, celý dokument)
+    explore: Literal["off", "cut", "llm"] | None = None   # dohledat okolí useknutých / neúplných úryvků
+    doc_scan: Literal["auto", "off"] | None = None   # se `source`: projít celý dokument, když se vejde do kontextu
     conversation_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{8,64}$")   # uložit do historie
 
 
@@ -126,6 +129,20 @@ class FeedbackRequest(BaseModel):
     mode: str | None = None
     conversation_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{8,64}$")
     turn: int | None = Field(default=None, ge=1)
+
+
+class DocMetaRequest(BaseModel):
+    """Ruční oprava karty dokumentu (prázdné pole = ponechat automaticky vytažené)."""
+    code: str | None = Field(default=None, max_length=80)
+    title: str | None = Field(default=None, max_length=300)
+    summary: str | None = Field(default=None, max_length=3000)
+    scope: str | None = Field(default=None, max_length=1000)
+    owner: str | None = Field(default=None, max_length=300)
+    approved_by: str | None = Field(default=None, max_length=300)
+    valid_from: str | None = Field(default=None, max_length=30)
+    version: str | None = Field(default=None, max_length=60)
+    replaces: list[str] | str | None = None
+    keywords: list[str] | str | None = None
 
 
 class ReindexRequest(BaseModel):
@@ -154,7 +171,7 @@ def _history_user(request: Request) -> str | None:
 
 def _settings(req) -> dict:
     return {k: getattr(req, k) for k in ("mode", "top_k", "rewrite", "expand_refs", "neighbors", "llm_rerank",
-                                         "answer_check", "source") if getattr(req, k, None) not in (None, "")}
+                                         "answer_check", "source", "doc_scan", "explore", "depth") if getattr(req, k, None) not in (None, "")}
 
 
 def _save(request: Request, req, result: dict) -> dict | None:
@@ -216,6 +233,45 @@ def documents():
         return rag.list_documents()
     except Exception as e:
         log.exception("list documents")
+        raise HTTPException(502, str(e))
+
+
+@app.get("/api/documents/search")
+def documents_search(q: str = Query("", max_length=500), doc_type: str | None = None,
+                     top: int = Query(20, ge=1, le=100)):
+    """Vyhledávání dokumentů podle karty z úvodní strany (název, číslo, o čem je, rozsah, garant, klíčová slova).
+    Bez `q` vrátí katalog všech dokumentů s kartou."""
+    try:
+        return rag.search_documents(q, top=top, doc_type=doc_type or None)
+    except Exception as e:
+        log.exception("search documents")
+        raise HTTPException(502, str(e))
+
+
+@app.post("/api/documents/meta/refresh", dependencies=ADMIN)
+def documents_meta_refresh(name: str | None = Query(None), force: bool = Query(False)):
+    """Doplní karty dokumentů z úvodní strany do indexu bez přeindexování (všem, nebo jen `name`).
+    force=true znovu zavolá model i u dokumentů, které už kartu mají uloženou."""
+    try:
+        return rag.refresh_meta(name or None, force=force)
+    except Exception as e:
+        log.exception("refresh meta")
+        raise HTTPException(502, str(e))
+
+
+@app.put("/api/documents/{name}/meta", dependencies=ADMIN)
+def document_meta_save(name: str, req: DocMetaRequest):
+    """Ruční oprava karty dokumentu. Uloží se do _rag-meta/ v úložišti (přežije přeindexování) a hned
+    se propíše do indexu (pole u všech úseků + nová karta)."""
+    from . import doc_meta
+    try:
+        meta = doc_meta.save_manual(name, req.model_dump())
+        res = rag.update_meta(name, meta)
+        return {**res, "meta": meta}
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    except Exception as e:
+        log.exception("save meta %s", name)
         raise HTTPException(502, str(e))
 
 
@@ -310,8 +366,10 @@ def document_text(name: str):
 @app.delete("/api/documents/{name}", dependencies=ADMIN)
 def delete_document(name: str):
     try:
+        from . import doc_meta
         removed = rag.delete_source(name)
         az.delete_blob(name)
+        doc_meta.delete_stored(name)
         return {"file": name, "deleted_chunks": removed}
     except Exception as e:
         log.exception("delete %s", name)
@@ -319,8 +377,10 @@ def delete_document(name: str):
 
 
 def _chat_params(req: ChatRequest) -> dict:
+    source = (req.source or "").strip() or None
     return {"mode": req.mode, "top_k": req.top_k,
-            "filter": rag.build_filter(doc_type=req.doc_type, source=(req.source or "").strip() or None),
+            "filter": rag.build_filter(doc_type=req.doc_type, source=source),
+            "source": source, "doc_scan": req.doc_scan, "explore": req.explore, "depth": req.depth,
             "debug": req.debug, "rewrite": req.rewrite, "vector_weight": req.vector_weight,
             "min_reranker_score": req.min_reranker_score, "expand_refs": req.expand_refs,
             "neighbors": req.neighbors, "llm_rerank_on": req.llm_rerank,

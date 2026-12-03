@@ -20,6 +20,7 @@ from typing import Iterator
 
 from . import azure_clients as az
 from . import config as cfg
+from . import doc_meta
 from .chunkers import embedding_text, enrich, find_references, heading_matches
 from .chunking import Chunk, Document, extract, make_chunks
 from .sync import version_value
@@ -27,7 +28,8 @@ from .sync import version_value
 log = logging.getLogger("rag")
 
 NO_DOCS = "Zatím není nahraný žádný dokument. Nahrajte prosím nejdřív PDF/DOCX vlevo."
-SELECT = "id,title,source,page,chunk,content,doc_type,date,context,parent"
+SELECT = "id,title,source,page,chunk,content,doc_type,date,context,parent,doc_code,doc_owner,valid_from,is_card"
+CARD_SELECT = "id,title,source,doc_type,date,doc_code,doc_owner,doc_keywords,valid_from,doc_meta,content"
 
 # Zpětná kompatibilita: dříve se odsud importovaly konstanty
 CHUNK_CHARS, CHUNK_OVERLAP, TOP_K = cfg.CHUNK_CHARS, cfg.CHUNK_OVERLAP, cfg.TOP_K
@@ -44,6 +46,23 @@ def _quote(value: str) -> str:
 def ensure_index() -> None:
     """Index s aktuálním schématem (vytvoří ho nebo doplní chybějící pole)."""
     az.ensure_index(cfg.EMBEDDING_DIMENSIONS)
+
+
+_schema_checked = False
+
+
+def _ensure_schema_once() -> None:
+    """Jednou za běh procesu doplní do existujícího indexu nová pole (doc_code, is_card…), aby dotazy,
+    které je vybírají, nepadaly ani ve skriptech spuštěných proti staršímu indexu. Aplikace to dělá i při startu."""
+    global _schema_checked
+    if _schema_checked:
+        return
+    _schema_checked = True
+    try:
+        if az.index_exists():
+            ensure_index()
+    except Exception as e:
+        log.warning("Kontrola schématu indexu selhala: %s", e)
 
 
 # =============================================================================
@@ -74,6 +93,7 @@ def index_chunks(doc: Document, chunks: list[Chunk], version: str | None = None)
     az.ensure_index(len(vectors[0]))
     az.index_documents([
         {
+            **doc_meta.index_fields(doc.meta, card=bool(c.meta.get("card"))),
             "@search.action": "mergeOrUpload",
             "id": _doc_key(c.source, c.index),
             "content": c.text,
@@ -95,21 +115,28 @@ def index_chunks(doc: Document, chunks: list[Chunk], version: str | None = None)
 def ingest(filename: str, data: bytes, content_type: str, *, strategy: str | None = None,
            size: int | None = None, overlap: int | None = None, doc_type: str | None = None,
            enrich_mode: str | None = None, extractor: str | None = None,
-           upload_original: bool = True, version: str | None = None) -> dict:
-    """Celý průchod jednoho dokumentu: extrakce → úseky → obohacení → embeddingy → Blob + index.
-    Znovu nahraný dokument nahradí svou starou verzi. `version` = ETag originálu (při nahrání se zjistí sám)."""
+           upload_original: bool = True, version: str | None = None, meta_mode: str | None = None) -> dict:
+    """Celý průchod jednoho dokumentu: extrakce → karta z úvodní strany → úseky → obohacení → embeddingy → Blob + index.
+    Znovu nahraný dokument nahradí svou starou verzi. `version` = ETag originálu (při nahrání se zjistí sám).
+    `meta_mode` (none | rules | llm, výchozí RAG_DOC_META) – viz app/doc_meta.py."""
     doc = extract(filename, data, doc_type=doc_type, extractor=extractor)
+    meta = doc_meta.extract_meta(doc, data, meta_mode)
+    doc_meta.apply(doc, meta)
     chunks = enrich(doc, make_chunks(doc, strategy, size, overlap), enrich_mode)
     if not chunks:
         raise ValueError("V dokumentu se nenašel žádný text (možná sken – potřeboval by OCR, viz RAG_EXTRACTOR).")
+    card = doc_meta.card_chunk(doc, meta) if cfg.DOC_CARD else None
+    if card:
+        chunks.append(card)
 
     if upload_original:
         version = az.upload_blob(filename, data, content_type, {"doctype": doc.doc_type} if doc.doc_type else None) or version
     removed = delete_source(filename)
     index_chunks(doc, chunks, version)
-    return {"file": filename, "pages": len(doc.pages), "chunks": len(chunks), "replaced_chunks": removed,
-            "doc_type": doc.doc_type, "strategy": strategy or cfg.CHUNK_STRATEGY,
-            "enrich": enrich_mode or cfg.ENRICH}
+    return {"file": filename, "pages": len(doc.pages), "chunks": len(chunks) - (1 if card else 0),
+            "replaced_chunks": removed, "doc_type": doc.doc_type, "strategy": strategy or cfg.CHUNK_STRATEGY,
+            "enrich": enrich_mode or cfg.ENRICH, "card": bool(card), "title": doc.title,
+            "code": meta.get("code"), "meta_source": meta.get("_source")}
 
 
 def reindex_all(*, strategy: str | None = None, size: int | None = None, overlap: int | None = None,
@@ -139,12 +166,110 @@ def reindex_all(*, strategy: str | None = None, size: int | None = None, overlap
     return results
 
 
-def list_documents() -> list[dict]:
+def list_documents(with_meta: bool = True) -> list[dict]:
+    """Dokumenty v indexu: [{name, chunks, title, code, summary, owner, valid_from, keywords, …}].
+    Počet úseků je bez karty dokumentu; metadata jsou z karty (u dokumentů zaindexovaných před zavedením
+    karty chybí – doplní je tlačítko „Doplnit metadata“ nebo přeindexování)."""
     if not az.index_exists():
         return []
-    res = az.search({"search": "*", "top": 0, "facets": ["source,count:1000"]})
+    _ensure_schema_once()
+    res = az.search({"search": "*", "top": 0, "filter": "is_card ne true", "facets": ["source,count:1000"]})
     facets = res.get("@search.facets", {}).get("source", [])
-    return sorted(({"name": f["value"], "chunks": f["count"]} for f in facets), key=lambda d: d["name"].lower())
+    docs = {f["value"]: {"name": f["value"], "chunks": f["count"]} for f in facets}
+    if with_meta:
+        for card in _cards():
+            if card["name"] in docs:
+                docs[card["name"]].update({k: v for k, v in card.items() if k not in ("name", "score")})
+    return sorted(docs.values(), key=lambda d: d["name"].lower())
+
+
+def _card_to_doc(h: dict) -> dict:
+    """Úsek karty z indexu → položka seznamu dokumentů."""
+    try:
+        meta = json.loads(h.get("doc_meta") or "{}")
+    except ValueError:
+        meta = {}
+    return {"name": h["source"], "title": meta.get("title") or h.get("title"), "code": h.get("doc_code") or "",
+            "summary": meta.get("summary") or "", "scope": meta.get("scope") or "",
+            "owner": h.get("doc_owner") or "", "approved_by": meta.get("approved_by") or "",
+            "valid_from": (h.get("valid_from") or "")[:10], "version": meta.get("version") or "",
+            "replaces": meta.get("replaces") or [], "keywords": h.get("doc_keywords") or [],
+            "doc_type": h.get("doc_type"), "meta_source": meta.get("source") or "",
+            "score": h.get("@search.rerankerScore") or h.get("@search.score")}
+
+
+def _cards(filter: str | None = None) -> list[dict]:
+    flt = " and ".join(p for p in ["is_card eq true", filter] if p)
+    res = az.search({"search": "*", "filter": flt, "select": CARD_SELECT, "top": 1000})
+    return [_card_to_doc(h) for h in res.get("value", [])]
+
+
+def search_documents(query: str | None = None, *, top: int = 20, doc_type: str | None = None,
+                     odata: str | None = None, mode: str | None = None) -> list[dict]:
+    """Vyhledávání DOKUMENTŮ (ne úseků) podle karty z úvodní strany: název, číslo, o čem dokument je,
+    rozsah platnosti, garant, klíčová slova. Prohledávají se jen karty (`is_card eq true`), takže každý
+    dokument je ve výsledku nejvýš jednou. Bez dotazu vrátí všechny karty (katalog).
+    📖 Filtry: https://learn.microsoft.com/azure/search/search-filters"""
+    if not az.index_exists():
+        return []
+    _ensure_schema_once()
+    flt = build_filter(doc_type=doc_type, odata=odata)
+    if not (query or "").strip():
+        return sorted(_cards(flt), key=lambda d: (d["code"] or d["title"] or d["name"]).lower())
+    full = " and ".join(p for p in ["is_card eq true", flt] if p)
+    hits, _ = search(query, mode=mode, top_k=top, filter=full, select=CARD_SELECT)
+    return [_card_to_doc(h) for h in hits]
+
+
+def update_meta(source: str, meta: dict) -> dict:
+    """Zapíše kartu dokumentu do indexu bez přeindexování: pole doc_code/doc_owner/… u všech úseků (merge)
+    a nová karta (1 embedding). Kontext úseků (embeddingy) se změní až přeindexováním dokumentu."""
+    _ensure_schema_once()
+    rows, skip = [], 0
+    while True:
+        res = az.search({"search": "*", "filter": f"source eq '{_quote(source)}' and is_card ne true",
+                         "select": "id,title,doc_type,date", "top": 1000, "skip": skip})
+        batch = res.get("value", [])
+        rows += batch
+        skip += len(batch)
+        if len(batch) < 1000:
+            break
+    if not rows:
+        raise ValueError(f"Dokument {source} není v indexu")
+    fields = doc_meta.index_fields(meta)
+    fields.pop("doc_meta")
+    actions = [{"@search.action": "merge", "id": d["id"], **fields,
+                **({"title": meta["title"]} if meta.get("title") else {})} for d in rows]
+    for i in range(0, len(actions), 500):
+        az.index_documents(actions[i:i + 500])
+    first = rows[0]
+    doc = Document(source=source, pages=[], title=meta.get("title") or first.get("title") or source,
+                   doc_type=first.get("doc_type"), date=first.get("date"), meta=meta)
+    card = doc_meta.card_chunk(doc, meta) if cfg.DOC_CARD else None
+    if card:
+        index_chunks(doc, [card])
+    else:
+        az.index_documents([{"@search.action": "delete", "id": _doc_key(source, doc_meta.CARD_CHUNK)}])
+    return {"file": source, "chunks": len(rows), "card": bool(card)}
+
+
+def refresh_meta(source: str | None = None, *, mode: str | None = None, force: bool = False) -> list[dict]:
+    """Doplní / obnoví karty dokumentů v indexu z originálů v úložišti (bez nového chunkingu a embeddingů úseků).
+    `source` = jen jeden dokument; `force` = znovu zavolat model, i když je karta uložená v _rag-meta/."""
+    names = [source] if source else [d["name"] for d in list_documents(with_meta=False)]
+    out = []
+    for name in names:
+        try:
+            data, _, blob_meta = az.download_blob(name)
+            doc = extract(name, data, doc_type=blob_meta.get("doctype"))
+            meta = doc_meta.extract_meta(doc, data, mode, force=force)
+            doc_meta.apply(doc, meta)
+            out.append({**update_meta(name, meta), "code": meta.get("code"), "title": doc.title,
+                        "meta_source": meta.get("_source")})
+        except Exception as e:
+            log.exception("refresh meta %s", name)
+            out.append({"file": name, "error": str(e)[:300]})
+    return out
 
 
 def list_doc_types() -> list[str]:
@@ -177,7 +302,8 @@ def build_filter(doc_type: str | None = None, odata: str | None = None, source: 
 
 
 def search(query: str, mode: str | None = None, top_k: int | None = None, filter: str | None = None,
-           *, vector_weight: float | None = None, min_reranker_score: float | None = None) -> tuple[list[dict], str]:
+           *, vector_weight: float | None = None, min_reranker_score: float | None = None,
+           select: str | None = None) -> tuple[list[dict], str]:
     """Vyhledá úryvky. Vrací (úryvky, skutečně použitý režim).
 
     mode: keyword  – jen fulltext (BM25): přesná slova, čísla, kódy, jména
@@ -200,7 +326,8 @@ def search(query: str, mode: str | None = None, top_k: int | None = None, filter
     if mode not in cfg.SEARCH_MODES:
         raise ValueError(f"Neznámý režim vyhledávání: {mode} (povolené: {', '.join(cfg.SEARCH_MODES)})")
 
-    body: dict = {"select": SELECT, "top": top_k}
+    _ensure_schema_once()
+    body: dict = {"select": select or SELECT, "top": top_k}
     if filter:
         body["filter"] = filter
     if mode in ("keyword", "hybrid", "hybrid_semantic"):
@@ -408,7 +535,7 @@ def expand_neighbors(hits: list[dict], n: int | None = None, top: int | None = N
     wanted: dict[str, tuple[int, int]] = {}            # id souseda → (pořadí nalezeného úseku, posun)
     have = {h["id"] for h in hits}
     for rank, h in enumerate(hits[:top]):
-        if h.get("chunk") is None:
+        if h.get("chunk") is None or h.get("is_card"):
             continue
         for off in [*range(-n, 0), *range(1, n + 1)]:
             nid = _doc_key(h["source"], h["chunk"] + off)
@@ -483,6 +610,338 @@ def llm_rerank(question: str, hits: list[dict], top_k: int, min_score: int | Non
     return kept[:top_k]
 
 
+# =============================================================================
+# Průchod celým dokumentem („Ptát se jen v tomto dokumentu“)
+# =============================================================================
+
+DOC_SCAN_PROMPT = """Procházíš VŠECHNY úseky jednoho dokumentu (směrnice, provozního řádu nebo technického návodu)
+a hledáš všechno, co je potřeba k úplné odpovědi na OTÁZKU uživatele. Úseky jsou očíslované [n] a jdou v pořadí,
+v jakém jsou v dokumentu (může jít jen o jednu část dokumentu).
+Každému úseku, který k odpovědi přispívá, dej skóre:
+3 = obsahuje přímou odpověď nebo její část (hodnotu, lhůtu, odpovědnou osobu, krok postupu, položku výčtu),
+2 = obsahuje podmínku, výjimku, definici nebo odkaz, bez kterého by odpověď nebyla úplná nebo správná,
+1 = týká se tématu, ale k odpovědi nic nepřidává.
+Nesouvisející úseky vynech. Ptá-li se otázka na výčet („všechny“, „jaké jsou“, „kdy všude“), zahrň každý úsek
+s položkou výčtu – i když se položky opakují v různých článcích.
+Ke každému uvedenému úseku napiš „vytah“: co přesně v něm k otázce je (nejvýš 30 slov, věcně, čísla a názvy z textu).
+Vrať pouze JSON {"useky": [{"n": 4, "skore": 3, "vytah": "…"}]}. Když nic nesouvisí, vrať {"useky": []}."""
+
+_SCAN_OVERHEAD_TOKENS = 1500           # systémový prompt + otázka + rezerva na dávku
+
+
+def document_chunks(source: str) -> list[dict]:
+    """Všechny úseky jednoho dokumentu v pořadí, v jakém jsou v dokumentu."""
+    out: list[dict] = []
+    while True:
+        res = az.search({"search": "*", "filter": f"source eq '{_quote(source)}'", "select": SELECT,
+                         "top": 1000, "skip": len(out)})
+        batch = res.get("value", [])
+        out.extend(batch)
+        if len(batch) < 1000:
+            break
+    return sorted(out, key=lambda h: (h.get("chunk") is None, h.get("chunk") or 0))
+
+
+def _scan_batches(chunks: list[dict], budget: int) -> tuple[list[list[tuple[int, str]]], int]:
+    """Rozdělí očíslované úseky do dávek po nejvýš `budget` tokenech. Vrací (dávky, tokeny celkem)."""
+    from . import tokens
+    batches: list[list[tuple[int, str]]] = [[]]
+    used = total = 0
+    for i, h in enumerate(chunks, 1):
+        text = f"[{i}] (strana {h.get('page')})\n{h.get('content') or ''}"
+        n = tokens.count(text) + 4
+        total += n
+        if batches[-1] and used + n > budget:
+            batches.append([])
+            used = 0
+        batches[-1].append((i, text))
+        used += n
+    return [b for b in batches if b], total
+
+
+def _scan_batch(question: str, batch: list[tuple[int, str]], title: str) -> dict[int, tuple[float, str]]:
+    """Jedno extrakční volání nad dávkou úseků → {číslo úseku: (skóre, výtah)}. Chyba se propaguje."""
+    passages = "\n\n".join(text for _, text in batch)
+    span = f"úseky {batch[0][0]}–{batch[-1][0]}"
+    raw = az.chat([{"role": "system", "content": DOC_SCAN_PROMPT},
+                   {"role": "user", "content": f"DOKUMENT: {title} ({span})\n\nOTÁZKA: {question}\n\nÚSEKY:\n{passages}"}],
+                  max_completion_tokens=8000)
+    m = re.search(r"\{.*\}", raw, re.DOTALL)
+    data = json.loads(m.group(0)) if m else None
+    if not isinstance(data, dict) or not isinstance(data.get("useky"), list):
+        raise ValueError(f"nečitelná odpověď extrakce: {raw[:200]!r}")
+    allowed = {n for n, _ in batch}
+    out: dict[int, tuple[float, str]] = {}
+    for item in data["useky"]:
+        try:
+            n, score = int(item.get("n")), float(item.get("skore", 0))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if n in allowed:
+            out[n] = (score, str(item.get("vytah") or "")[:400])
+    return out
+
+
+def doc_scan(question: str, source: str, *, min_score: int | None = None,
+             answer_tokens: int | None = None, max_calls: int | None = None) -> tuple[list[dict] | None, dict]:
+    """Projde VŠECHNY úseky jednoho dokumentu a vytáhne ty, které k otázce patří (map → výběr).
+
+    1. načte všechny úseky dokumentu z indexu (bez vyhledávání) a spočítá jejich tokeny,
+    2. vejdou-li se do DOC_SCAN_MAX_CALLS dávek po DOC_SCAN_BATCH_TOKENS, pošle každou dávku chat modelu
+       (paralelně) – model ke každému souvisejícímu úseku vrátí skóre 0–3 a krátký výtah,
+    3. ponechá úseky se skóre ≥ min_score, nejlepší napřed, dokud se vejdou do `answer_tokens`,
+       a seřadí je podle pořadí v dokumentu → z nich se odpoví (citace [n] fungují jako obvykle).
+
+    Vrací (úseky, info). Úseky None = průchod se neprovedl (dokument je moc velký, není v indexu,
+    nebo extrakce selhala) → volající použije běžné vyhledávání. Prázdný seznam = dokument byl prošlý
+    celý a nic k otázce v něm není.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from . import tokens
+    min_score = cfg.DOC_SCAN_MIN_SCORE if min_score is None else min_score
+    answer_tokens = answer_tokens or cfg.DOC_SCAN_ANSWER_TOKENS
+    max_calls = cfg.DOC_SCAN_MAX_CALLS if max_calls is None else max_calls
+    info: dict = {"source": source, "status": "skipped"}
+    chunks = document_chunks(source)
+    if not chunks:
+        info["reason"] = "dokument v indexu nemá žádné úseky"
+        return None, info
+    budget = max(cfg.DOC_SCAN_BATCH_TOKENS - _SCAN_OVERHEAD_TOKENS, 1000)
+    batches, total = _scan_batches(chunks, budget)
+    info.update(chunks=len(chunks), tokens=total, calls=len(batches))
+    if len(batches) > max_calls:
+        info.update(status="too_large", reason=f"dokument má ~{total:,} tokenů – na průchod by bylo potřeba "
+                    f"{len(batches)} volání (limit {max_calls})".replace(",", " "))
+        log.info("Průchod dokumentem %s: %s", source, info["reason"])
+        return None, info
+    title = chunks[0].get("title") or source
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, min(cfg.DOC_SCAN_PARALLEL, len(batches)))) as pool:
+            parts = list(pool.map(lambda b: _scan_batch(question, b, title), batches))
+    except Exception as e:
+        log.warning("Průchod dokumentem %s selhal, používám vyhledávání: %s", source, e)
+        info.update(status="error", reason=f"extrakce selhala: {str(e)[:200]}")
+        return None, info
+    found: dict[int, tuple[float, str]] = {}
+    for p in parts:
+        found.update(p)
+    relevant = sorted((n for n, (s, _) in found.items() if s >= min_score), key=lambda n: (-found[n][0], n))
+    picked, used_tokens = [], 0
+    for n in relevant:
+        t = tokens.count(_context_text(chunks[n - 1]))
+        if picked and used_tokens + t > answer_tokens:
+            continue
+        picked.append(n)
+        used_tokens += t
+    hits = [{**chunks[n - 1], "@llm_score": found[n][0], "@extract": found[n][1], "@doc_scan": True}
+            for n in sorted(picked)]
+    info.update(status="ok", relevant=len(relevant), used=len(hits), dropped=len(relevant) - len(hits),
+                answer_tokens=used_tokens)
+    log.info("Průchod dokumentem %s: %d úseků (~%d tokenů), %d volání → %d relevantních, %d do odpovědi",
+             source, len(chunks), total, len(batches), len(relevant), len(hits))
+    return hits, info
+
+
+def _scan_label(info: dict) -> str:
+    calls = info.get("calls", 0)
+    s = f"celý dokument ({info.get('chunks')} úseků, {calls} {'průchod' if calls == 1 else 'průchody' if calls < 5 else 'průchodů'}) " \
+        f"→ {info.get('relevant', 0)} relevantních"
+    return s + (f", do odpovědi {info['used']} (limit délky)" if info.get("dropped") else "")
+
+
+# =============================================================================
+# Dohledání okolí (adaptivní rozšíření kontextu)
+# =============================================================================
+# Na rozdíl od expand_neighbors (vždy ±N u prvních úseků) se okolí dohledává jen tam, kde je k tomu důvod:
+#   a) úsek vypadá useknutý (končí dvojtečkou, čárkou, předložkou, uprostřed věty / začíná malým písmenem)
+#      → přidat následující / předchozí úsek, a když je i ten useknutý, pokračovat (nejvýš EXPLORE_MAX_STEPS),
+#   b) (režim llm) model posoudí, jestli úryvky stačí. Když ne:
+#      – „pokracovani“: odpověď pravděpodobně pokračuje za hranicí úseku → projít sousední úseky,
+#      – „jinde_v_dokumentu“: dokument je správný, ale úryvek je o něčem podobném (SEVER místo JIH)
+#        → v tomtéž dokumentu dohledat, co chybí (celý průchod, když je malý; jinak hledání s filtrem).
+#      Pak se posouzení zopakuje (nejvýš EXPLORE_ROUNDS kol), dokud model neřekne, že úryvky stačí.
+
+EXPLORE_PROMPT = """Posuzuješ, jestli ÚRYVKY z dokumentů stačí k úplné a správné odpovědi na OTÁZKU uživatele.
+Pozor na podobné, ale jiné věci: jiné parkoviště, jiná zóna, jiná budova, jiné zařízení, jiná skupina osob,
+jiné období (např. otázka na parkoviště JIH, úryvek je o parkovišti SEVER) – takový úryvek odpověď NEOBSAHUJE.
+Vrať pouze JSON:
+{"stav": "uplna" | "castecna" | "jiny_objekt" | "nic",
+ "pokracovani": [čísla úryvků, které jsou useknuté nebo končí výčtem/postupem, jehož pokračování v dokumentu
+                 (předchozí či následující text) pravděpodobně obsahuje chybějící informaci],
+ "jinde_v_dokumentu": [čísla úryvků ze SPRÁVNÉHO dokumentu, který se tématem hodí, ale hledaná konkrétní věc
+                       v úryvku není – má smysl ji hledat jinde v tomtéž dokumentu],
+ "hledat": "krátký dotaz na to, co chybí (např. 'parkoviště JIH vjezd'), nebo prázdný řetězec",
+ "duvod": "do 15 slov"}
+"uplna" = úryvky obsahují odpověď, nic nedohledávej (prázdné seznamy). "nic" = úryvky s otázkou nesouvisí."""
+
+_CUT_END = re.compile(r"(?:[:,;(\-–—/]|\b(?:a|i|nebo|či|že|aby|který|která|které|kteří|pro|na|v|ve|s|se|k|ke|o|do|"
+                      r"z|ze|za|po|při|od|u|tj|např|zejména|následující\w*|tyto|takto|viz))\s*$", re.I)
+_END_OK = re.compile(r"[.!?…)\]\"“”»]\s*$")
+
+
+def looks_cut(text: str) -> tuple[bool, bool]:
+    """(useknutý konec, useknutý začátek) – levný odhad bez modelu.
+    Konec: dvojtečka/čárka/spojka/předložka na konci, nebo poslední řádek bez koncové interpunkce (delší než
+    nadpis). Začátek: první znak je malé písmeno (úsek začíná uprostřed věty)."""
+    t = (text or "").strip()
+    if not t:
+        return False, False
+    last = t.rsplit("\n", 1)[-1].strip()
+    end = bool(_CUT_END.search(t)) or (len(last) > 60 and not _END_OK.search(last))
+    first = t.lstrip("•-–*0123456789.) \t")[:1]
+    return end, bool(first) and first.islower()
+
+
+def _fetch_ids(ids: list[str]) -> dict[str, dict]:
+    if not ids:
+        return {}
+    return {d["id"]: d for d in az.search({"search": "*", "filter": f"search.in(id, '{','.join(ids)}', ',')",
+                                           "select": SELECT, "top": len(ids)}).get("value", [])}
+
+
+def _walk(hits: list[dict], anchors: dict[int, set[str]], steps: int, limit: int, reason: str,
+          follow_cut: bool) -> tuple[list[dict], int]:
+    """Projde okolí úseků `anchors` ({pořadí v hits: {"next", "prev"}}) po jednom kroku, nejvýš `steps` kroků
+    daleko. S follow_cut=True se v daném směru pokračuje, jen když je i nalezený soused useknutý.
+    Sousedé se vkládají hned před/za svůj úsek (souvislý text). Vrací (nové hits, počet přidaných)."""
+    have = {h["id"] for h in hits}
+    before: dict[int, list[dict]] = {}
+    after: dict[int, list[dict]] = {}
+    frontier = {(r, d): hits[r] for r, dirs in anchors.items() for d in dirs
+                if hits[r].get("chunk") is not None and not hits[r].get("is_card")}
+    added = 0
+    for _ in range(steps):
+        want: dict[str, tuple[int, str]] = {}
+        for (r, d), h in frontier.items():
+            idx = h["chunk"] + (1 if d == "next" else -1)
+            nid = _doc_key(h["source"], idx)
+            if idx >= 0 and nid not in have and nid not in want:
+                want[nid] = (r, d)
+        want = dict(list(want.items())[:max(0, limit - added)])
+        found = _fetch_ids(list(want))
+        frontier = {}
+        for nid, (r, d) in want.items():
+            if nid not in found:
+                continue                                  # začátek/konec dokumentu
+            doc = {**found[nid], "@explore": f"{'další' if d == 'next' else 'předchozí'} úsek k [{r + 1}] – {reason}"}
+            have.add(nid)
+            added += 1
+            (after if d == "next" else before).setdefault(r, []).append(doc)
+            end_cut, start_cut = looks_cut(doc.get("content") or "")
+            if not follow_cut or (end_cut if d == "next" else start_cut):
+                frontier[(r, d)] = doc
+        if not frontier or added >= limit:
+            break
+    out: list[dict] = []
+    for r, h in enumerate(hits):
+        out += list(reversed(before.get(r, [])))
+        out.append(h)
+        out += after.get(r, [])
+    return out, added
+
+
+def _explore_judge(question: str, hits: list[dict]) -> dict:
+    raw = az.chat([{"role": "system", "content": EXPLORE_PROMPT},
+                   {"role": "user", "content": f"OTÁZKA: {question}\n\nÚRYVKY:\n{context_block(hits)}"}],
+                  max_completion_tokens=2000)
+    m = re.search(r"\{.*\}", raw, re.DOTALL)
+    data = json.loads(m.group(0)) if m else None
+    if not isinstance(data, dict) or "stav" not in data:
+        raise ValueError(f"nečitelná odpověď posouzení: {raw[:200]!r}")
+
+    def nums(key: str) -> list[int]:
+        out = []
+        for v in data.get(key) or []:
+            try:
+                if 1 <= int(v) <= len(hits) and int(v) - 1 not in out:
+                    out.append(int(v) - 1)
+            except (TypeError, ValueError):
+                pass
+        return out
+    return {"stav": str(data.get("stav")), "pokracovani": nums("pokracovani"),
+            "jinde": nums("jinde_v_dokumentu"), "hledat": str(data.get("hledat") or "").strip()[:200],
+            "duvod": str(data.get("duvod") or "")[:150]}
+
+
+def _search_in_document(question: str, query: str, source: str, have: set[str], limit: int) -> tuple[list[dict], str]:
+    """Dohledání v jednom (správném) dokumentu: malý dokument se projde celý, jinak hledání s filtrem."""
+    scan_hits = None
+    if cfg.EXPLORE_SCAN_CALLS > 0:
+        scan_hits, _ = doc_scan(f"{question}\n(hledej hlavně: {query})" if query else question, source,
+                                max_calls=cfg.EXPLORE_SCAN_CALLS)
+    if scan_hits is not None:
+        new = [h for h in scan_hits if h["id"] not in have][:limit]
+        return [{**h, "@explore": f"průchod dokumentem – {h.get('@extract') or query}"} for h in new], "celý dokument"
+    found, _ = search(query or question, top_k=limit + len(have), filter=build_filter(source=source))
+    new = [h for h in found if h["id"] not in have][:limit]
+    return [{**h, "@explore": f"hledáno v dokumentu: „{query or question}“"} for h in new], "hledání v dokumentu"
+
+
+def explore(question: str, hits: list[dict], mode: str | None = None) -> tuple[list[dict], dict]:
+    """Dohledá okolí nalezených úseků, kde to dává smysl (viz komentář nad EXPLORE_PROMPT).
+    mode: off | cut (jen useknuté úseky, bez modelu) | llm (useknuté + posouzení modelem, max EXPLORE_ROUNDS kol).
+    Vrací (úryvky, info {"mode", "added", "rounds": [...]}). Chyba modelu nic nerozbije – vrátí se, co je."""
+    mode = mode or cfg.EXPLORE
+    if mode not in cfg.EXPLORE_MODES:
+        raise ValueError(f"Neznámý režim dohledání okolí: {mode}")
+    info: dict = {"mode": mode, "added": 0, "rounds": []}
+    if mode == "off" or not hits:
+        return hits, info
+    budget = cfg.EXPLORE_MAX_EXTRA
+    # a) useknuté úseky – zdarma, bez modelu
+    anchors: dict[int, set[str]] = {}
+    for r, h in enumerate(hits[:cfg.EXPLORE_TOP]):
+        end_cut, start_cut = looks_cut(h.get("content") or "")
+        dirs = ({"next"} if end_cut else set()) | ({"prev"} if start_cut else set())
+        if dirs:
+            anchors[r] = dirs
+    if anchors:
+        hits, n = _walk(hits, anchors, cfg.EXPLORE_MAX_STEPS, budget, "useknutý text", follow_cut=True)
+        info["added"] += n
+        info["rounds"].append({"kind": "useknuté", "added": n})
+    if mode != "llm":
+        return hits, info
+    # b) posouzení modelem, nejvýš EXPLORE_ROUNDS kol
+    for _ in range(cfg.EXPLORE_ROUNDS):
+        if info["added"] >= budget:
+            break
+        try:
+            j = _explore_judge(question, hits)
+        except Exception as e:
+            log.warning("Dohledání okolí: posouzení selhalo: %s", e)
+            info["rounds"].append({"kind": "model", "error": str(e)[:200]})
+            break
+        rnd = {"kind": "model", "stav": j["stav"], "duvod": j["duvod"], "hledat": j["hledat"], "added": 0}
+        info["rounds"].append(rnd)
+        if j["stav"] in ("uplna", "nic"):
+            break
+        if j["pokracovani"]:
+            hits, n = _walk(hits, {r: {"next", "prev"} for r in j["pokracovani"]}, cfg.EXPLORE_MAX_STEPS,
+                            budget - info["added"], "model: odpověď může pokračovat", follow_cut=False)
+            rnd["added"] += n
+            info["added"] += n
+        sources = list(dict.fromkeys(hits[r]["source"] for r in j["jinde"]
+                                     if r < len(hits) and not hits[r].get("is_card")))
+        for src in sources[:cfg.EXPLORE_MAX_DOCS]:
+            left = budget - info["added"]
+            if left <= 0:
+                break
+            new, how = _search_in_document(question, j["hledat"], src, {h["id"] for h in hits}, min(left, 4))
+            hits = hits + new
+            rnd["added"] += len(new)
+            info["added"] += len(new)
+            rnd.setdefault("documents", []).append({"source": src, "how": how, "added": len(new)})
+        if rnd["added"] == 0:
+            break                                         # nic nového → další kolo nemá smysl
+    log.info("Dohledání okolí (%s): +%d úseků, kola %s", mode, info["added"],
+             [(r.get("kind"), r.get("stav"), r.get("added")) for r in info["rounds"]])
+    return hits, info
+
+
+def _explore_label(info: dict) -> str:
+    return f" + dohledané okolí +{info['added']}" if info and info.get("added") else ""
+
+
 def _post_process(hits: list[dict], used: str, expand: bool, neighbors: int) -> tuple[list[dict], str]:
     """Rozšíření výsledků po vyhledání: sousední úseky, pak odkazované články."""
     if neighbors > 0:
@@ -510,7 +969,9 @@ def context_block(hits: list[dict]) -> str:
         if key in seen:
             continue
         seen.add(key)
-        blocks.append(f"[{i}] (zdroj: {h['source']}, strana {h['page']})\n{text}")
+        code = f", předpis {h['doc_code']}" if h.get("doc_code") else ""
+        where = "karta dokumentu" if h.get("is_card") else f"strana {h['page']}"
+        blocks.append(f"[{i}] (zdroj: {h['source']}{code}, {where})\n{text}")
     return "\n\n".join(blocks) or "(žádné relevantní úryvky nebyly nalezeny)"
 
 
@@ -527,9 +988,12 @@ def build_messages(question: str, hits: list[dict], history: list[dict] | None =
 def citations(hits: list[dict], snippet_chars: int = 400) -> list[dict]:
     return [
         {"n": i, "source": h["source"], "page": h["page"], "doc_type": h.get("doc_type"),
+         "code": h.get("doc_code"), "title": h.get("title"), "card": bool(h.get("is_card")),
          "snippet": h["content"][:snippet_chars] + ("…" if len(h["content"]) > snippet_chars else ""),
          "text": h["content"],          # celý úsek – náhled dokumentu podle něj zvýrazní místo v originálu
-         "score": h.get("@search.rerankerScore") or h.get("@search.score"), "llm_score": h.get("@llm_score")}
+         "score": h.get("@search.rerankerScore") or h.get("@search.score"), "llm_score": h.get("@llm_score"),
+         "extract": h.get("@extract"),          # výtah z průchodu celým dokumentem (doc_scan)
+         "explore": h.get("@explore")}          # proč byl úsek dohledán (explore: useknutý text, jiná část dokumentu)
         for i, h in enumerate(hits, 1)
     ]
 
@@ -538,20 +1002,57 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
                           top_k: int | None = None, filter: str | None = None, rewrite: str | None = None,
                           vector_weight: float | None = None, min_reranker_score: float | None = None,
                           expand_refs: bool | None = None, neighbors: int | None = None,
-                          llm_rerank_on: bool | None = None, info: dict | None = None) -> tuple[list[dict], str, list[str]]:
+                          llm_rerank_on: bool | None = None, info: dict | None = None,
+                          source: str | None = None, doc_scan_mode: str | None = None,
+                          explore_mode: str | None = None) -> tuple[list[dict], str, list[str]]:
     """Vyhledání pro otázku v konverzaci. Vrací (úryvky, režim, použité dotazy).
-    `info` (volitelný dict) se doplní o výklad otázky: navazuje / dotaz / předpisy z předchozí odpovědi.
+    `info` (volitelný dict) se doplní o výklad otázky: navazuje / dotaz / předpisy z předchozí odpovědi
+    a u průchodu celým dokumentem i `doc_scan` (počty úseků, volání, důvod, proč se neprovedl).
 
     rewrite: off   – bez historie dotaz = otázka; s historií se přidá předchozí otázka (levné)
              llm   – model přeformuluje otázku na samostatnou (1 volání chatu navíc)
              multi – model vytvoří víc formulací, každá se vyhledá a výsledky se sloučí přes RRF
+    source + doc_scan_mode=auto: hledá se jen v jednom dokumentu → když se vejde, projde se celý (doc_scan),
+             jinak běžné vyhledávání s filtrem na dokument.
+    explore_mode: off | cut | llm – dohledání okolí useknutých úseků a (llm) chybějící části správného
+             dokumentu, viz explore(). Po průchodu celým dokumentem jen „cut“ (model už četl všechno).
     """
+    explore_mode = explore_mode or cfg.EXPLORE
+    if explore_mode not in cfg.EXPLORE_MODES:
+        raise ValueError(f"Neznámý režim dohledání okolí: {explore_mode}")
+
+    def _explore(q: str, hits: list[dict], used: str, m: str = explore_mode) -> tuple[list[dict], str]:
+        hits, xinfo = explore(q, hits, m)
+        if info is not None and m != "off":
+            info["explore"] = xinfo
+        return hits, used + _explore_label(xinfo)
+
     # WORKSHOP: porovnejte rewrite=off/llm/multi na navazujících otázkách (eval nebo frontend)
     expand = cfg.EXPAND_REFS if expand_refs is None else expand_refs
     neighbors = cfg.NEIGHBORS if neighbors is None else neighbors
     rewrite = rewrite or cfg.QUERY_REWRITE
     if rewrite not in cfg.QUERY_REWRITE_MODES:
         raise ValueError(f"Neznámý režim přeformulování: {rewrite}")
+    scan_mode = doc_scan_mode or cfg.DOC_SCAN
+    if scan_mode not in cfg.DOC_SCAN_MODES:
+        raise ValueError(f"Neznámý režim průchodu dokumentem: {scan_mode}")
+    interp: dict | None = None
+    scan_note = ""
+    if source and scan_mode == "auto":
+        # Navazující otázku nejdřív převedeme na samostatnou – extrakce nevidí konverzaci
+        interp = interpret_question(question, history, "auto" if rewrite == "multi" else rewrite)
+        scan_q = question if not interp["follow_up"] else f"{question}\n(v kontextu konverzace: {interp['query']})"
+        scan_hits, scan_info = doc_scan(scan_q, source)
+        interp["doc_scan"] = scan_info
+        if info is not None:
+            info.update(interp)
+        if scan_hits is not None:
+            scan_hits, used = _explore(question, scan_hits, _scan_label(scan_info),
+                                       "cut" if explore_mode != "off" else "off")
+            return scan_hits, used, [interp["query"]]
+        scan_note = " (celý dokument ne: " + scan_info.get("reason", "?") + ")"
+        if rewrite == "multi":
+            interp = None                     # multi-query si dotazy tvoří samo
     top_k = top_k or cfg.TOP_K
     rerank = cfg.LLM_RERANK if llm_rerank_on is None else llm_rerank_on
     fetch_k = max(cfg.LLM_RERANK_CANDIDATES, top_k) if rerank else top_k    # rerank potřebuje širší výběr
@@ -566,13 +1067,16 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
         hits, used = fuse_rrf(lists, fetch_k), f"{used} · multi-query ({len(queries)}) + RRF"
         if rerank:
             hits, used = llm_rerank(question, hits, top_k), f"{used} + LLM rerank ({fetch_k}→{top_k})"
+        hits, used = _explore(question, hits, used)
         hits, used = _post_process(hits, used, expand, neighbors)
-        return hits, used, queries
-    interp = interpret_question(question, history, rewrite)
+        return hits, used + scan_note, queries
+    if interp is None:
+        interp = interpret_question(question, history, rewrite)
     if info is not None:
         info.update(interp)
     query = interp["query"]
     hits, used = search(query, **params)
+    used += scan_note
     prev = previous_sources(history) if interp["follow_up"] and cfg.FOLLOWUP_PREV_SOURCES else []
     if prev and not (filter or "").startswith("source eq"):
         # navazující otázka: přimíchat úryvky z předpisů, které citovala předchozí odpověď
@@ -588,6 +1092,8 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
         # model hodnotí vůči samostatné (u navazující otázky přepsané) otázce, ne vůči slepené historii
         rq = query if interp["follow_up"] and interp["method"].startswith("model") else question
         hits, used = llm_rerank(rq, hits, top_k), f"{used} + LLM rerank ({fetch_k}→{top_k})"
+    xq = query if interp["follow_up"] and interp["method"].startswith("model") else question
+    hits, used = _explore(xq, hits, used)
     hits, used = _post_process(hits, used, expand, neighbors)
     return hits, used, [query]
 
@@ -702,17 +1208,21 @@ def answer(question: str, history: list[dict] | None = None, *, mode: str | None
            rewrite: str | None = None, vector_weight: float | None = None,
            min_reranker_score: float | None = None, expand_refs: bool | None = None,
            neighbors: int | None = None, llm_rerank_on: bool | None = None,
-           answer_check: str | None = None) -> dict:
+           answer_check: str | None = None, source: str | None = None, doc_scan: str | None = None,
+           explore: str | None = None, depth: str | None = None) -> dict:
     """Odpověď s citacemi. S debug=True vrací i dotazy, úryvky a zprávy poslané modelu.
     answer_check (off|flag|fix): výsledek kontroly je v result["check"]; u fix je v "answer" opravené znění."""
     check_mode = _check_mode(answer_check)
+    preset = cfg.depth_preset(depth)                 # fast / thorough; výslovné explore / doc_scan mají přednost
+    explore, doc_scan = explore or preset["explore"], doc_scan or preset["doc_scan"]
     if not az.index_exists():
         return {"answer": NO_DOCS, "citations": [], "mode": "-"}
-    info: dict = {}
+    info: dict = {"depth": depth or cfg.DEPTH}
     hits, used_mode, queries = retrieve_for_question(
         question, history, mode=mode, top_k=top_k, filter=filter, rewrite=rewrite,
         vector_weight=vector_weight, min_reranker_score=min_reranker_score, expand_refs=expand_refs,
-        neighbors=neighbors, llm_rerank_on=llm_rerank_on, info=info)
+        neighbors=neighbors, llm_rerank_on=llm_rerank_on, info=info, source=source, doc_scan_mode=doc_scan,
+        explore_mode=explore)
     messages = build_messages(question, hits, history)
     result = {"answer": az.chat(messages, cfg.MAX_COMPLETION_TOKENS), "mode": used_mode,
               "citations": citations(hits), "query": info}
@@ -730,21 +1240,28 @@ def answer_stream(question: str, history: list[dict] | None = None, *, mode: str
                   rewrite: str | None = None, vector_weight: float | None = None,
                   min_reranker_score: float | None = None, expand_refs: bool | None = None,
                   neighbors: int | None = None, llm_rerank_on: bool | None = None,
-                  answer_check: str | None = None) -> Iterator[dict]:
+                  answer_check: str | None = None, source: str | None = None,
+                  doc_scan: str | None = None, explore: str | None = None,
+                  depth: str | None = None) -> Iterator[dict]:
     """Stejné jako answer(), ale po událostech: nejdřív `meta` (zdroje), pak `delta` (kousky textu), nakonec `done`.
     S kontrolou odpovědi přijde po posledním `delta` ještě `check` (výsledek) a u opravy předtím `replace`
     (celý opravený text, který nahradí streamovanou odpověď)."""
     check_mode = _check_mode(answer_check)
+    preset = cfg.depth_preset(depth)                 # fast / thorough; výslovné explore / doc_scan mají přednost
+    explore, doc_scan = explore or preset["explore"], doc_scan or preset["doc_scan"]
     if not az.index_exists():
         yield {"type": "meta", "mode": "-", "citations": []}
         yield {"type": "delta", "text": NO_DOCS}
         yield {"type": "done"}
         return
-    info: dict = {}
+    if source and doc_scan == "auto":
+        yield {"type": "status", "text": f"Procházím celý dokument „{source}“…"}
+    info: dict = {"depth": depth or cfg.DEPTH}
     hits, used_mode, queries = retrieve_for_question(
         question, history, mode=mode, top_k=top_k, filter=filter, rewrite=rewrite,
         vector_weight=vector_weight, min_reranker_score=min_reranker_score, expand_refs=expand_refs,
-        neighbors=neighbors, llm_rerank_on=llm_rerank_on, info=info)
+        neighbors=neighbors, llm_rerank_on=llm_rerank_on, info=info, source=source, doc_scan_mode=doc_scan,
+        explore_mode=explore)
     messages = build_messages(question, hits, history)
     meta = {"type": "meta", "mode": used_mode, "citations": citations(hits), "answer_check": check_mode, "query": info}
     if debug:

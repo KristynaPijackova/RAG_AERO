@@ -31,6 +31,7 @@ class Document:
     title: str
     doc_type: str | None = None
     date: str | None = None                      # ISO 8601, např. 2025-03-01T00:00:00Z
+    meta: dict = field(default_factory=dict)     # karta dokumentu z úvodní strany (app/doc_meta.py)
 
 
 @dataclass

@@ -86,6 +86,13 @@ param deployCosmos bool = true
 @description('Za kolik dní se historie konverzací automaticky maže')
 param historyTtlDays int = 90
 
+@description('Foundry (AIServices) prostředek pro Document Intelligence + Content Understanding (extrakce PDF s tabulkami a obrázky)')
+param deployDocAi bool = true
+@description('Modely pro CU prebuilt-documentSearch (gpt-4.1-mini + text-embedding-3-large)')
+param deployCuModels bool = true
+@allowed([ 'Standard', 'DataZoneStandard' ])
+param cuModelDeploymentType string = 'DataZoneStandard'
+
 module identity 'modules/identity.bicep' = {
   name: 'identity'
   params: {
@@ -154,6 +161,23 @@ module cosmos 'modules/cosmos.bicep' = if (deployCosmos) {
   }
 }
 
+module docai 'modules/docai.bicep' = if (deployDocAi) {
+  name: 'docai'
+  params: {
+    location: location
+    prefix: prefix
+    tags: tags
+    peSubnetId: network.outputs.peSubnetId
+    dnsZoneIds: network.outputs.dnsZoneIds
+    logAnalyticsId: monitoring.outputs.logAnalyticsId
+    appPrincipalId: identity.outputs.appPrincipalId
+    devGroupObjectId: devGroupObjectId
+    serviceAllowedIpRanges: serviceAllowedIpRanges
+    deployCuModels: deployCuModels
+    cuModelDeploymentType: cuModelDeploymentType
+  }
+}
+
 module app 'modules/app.bicep' = {
   name: 'app'
   params: {
@@ -177,6 +201,7 @@ module app 'modules/app.bicep' = {
     storageBlobEndpoint: ai.outputs.storageBlobEndpoint
     keyVaultUri: ai.outputs.keyVaultUri
     cosmosEndpoint: deployCosmos ? cosmos!.outputs.endpoint : ''
+    docIntelEndpoint: deployDocAi ? docai!.outputs.endpoint : ''
     webImage: webImage
     webTargetPort: webTargetPort
     deployApi: deployApi
@@ -206,4 +231,5 @@ output openaiEndpoint string = ai.outputs.openaiEndpoint
 output searchEndpoint string = ai.outputs.searchEndpoint
 output storageName string = ai.outputs.storageName
 output keyVaultName string = ai.outputs.keyVaultName
+output docAiEndpoint string = deployDocAi ? docai!.outputs.endpoint : ''
 output cosmosEndpoint string = deployCosmos ? cosmos!.outputs.endpoint : ''
