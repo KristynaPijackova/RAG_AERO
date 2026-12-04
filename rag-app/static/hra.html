@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nachytej bota</title>
+<script src="/static/role.js"></script>
+<style>
+  /* Hra „Nachytej bota“ (app/hra.py). Stejné barvy jako chat (index.html), světlý i tmavý režim. */
+  :root {
+    --bg: #ffffff; --side: #f9f9f8; --panel: #ffffff; --hover: #efefed; --text: #1f1f1e; --muted: #6b6b68;
+    --border: #e5e5e2; --bubble: #f2f2f0; --accent: #0b6bcb; --accent-soft: #e8f1fb; --btn: #1f1f1e; --btn-text: #ffffff;
+    --error: #b3261e; --ok: #1a7f37; --ok-soft: #e7f5ea; --warn: #9a6700; --warn-soft: #fff6dd; --bad-soft: #fdecea;
+    --shadow: 0 1px 2px rgba(0,0,0,.05), 0 4px 16px rgba(0,0,0,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #212121; --side: #171717; --panel: #2a2a2a; --hover: #2f2f2f; --text: #ececec; --muted: #a3a3a3;
+      --border: #383838; --bubble: #303030; --accent: #6cb0f5; --accent-soft: #1f2e40; --btn: #ececec; --btn-text: #171717;
+      --error: #ff8a80; --ok: #56d364; --ok-soft: #16301d; --warn: #e3b341; --warn-soft: #3a2f12; --bad-soft: #3b1d1b;
+      --shadow: 0 1px 2px rgba(0,0,0,.3), 0 4px 16px rgba(0,0,0,.35); }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; font: 15px/1.55 "Segoe UI", system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+  [hidden] { display: none !important; }
+  h1, h2, h3 { line-height: 1.25; margin: 0 0 8px; }
+  h1 { font-size: 22px; } h2 { font-size: 18px; } h3 { font-size: 15px; }
+  .muted { color: var(--muted); } .small { font-size: 13px; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--panel); cursor: pointer; font-weight: 600; font-size: 14px; color: var(--text); }
+  .btn:hover { background: var(--hover); text-decoration: none; }
+  .btn.primary { background: var(--btn); color: var(--btn-text); border-color: var(--btn); }
+  .btn.primary:hover { opacity: .9; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .btn.small { padding: 4px 10px; font-size: 13px; }
+  input[type=text], input[type=number], select, textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--border);
+    border-radius: 10px; background: var(--panel); }
+  textarea { resize: vertical; min-height: 90px; }
+  label { font-size: 13px; font-weight: 600; display: block; margin: 10px 0 4px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px; box-shadow: var(--shadow); }
+  .wrap { max-width: 1280px; margin: 0 auto; padding: 16px; }
+  .center { max-width: 560px; margin: 8vh auto; padding: 0 16px; }
+  .err { color: var(--error); font-size: 14px; margin-top: 8px; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--hover); }
+  .pill.ok { background: var(--ok-soft); color: var(--ok); } .pill.warn { background: var(--warn-soft); color: var(--warn); }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .row.end { justify-content: space-between; margin-top: 12px; }
+
+  .bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 10px 16px;
+    background: var(--side); border-bottom: 1px solid var(--border); }
+  .bar .title { font-weight: 700; }
+  .bar .grow { flex: 1; }
+  .score { font-weight: 700; font-size: 18px; }
+
+  .grid { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(380px, 1.5fr); gap: 16px; align-items: start; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  .tips { margin: 6px 0 0; padding-left: 18px; } .tips li { margin-bottom: 6px; }
+  .points td { padding: 2px 6px 2px 0; vertical-align: top; } .points td:first-child { font-weight: 700; white-space: nowrap; }
+
+  /* --- Chat --- */
+  .chat { display: flex; flex-direction: column; height: calc(100vh - 110px); height: calc(100dvh - 110px); min-height: 420px; padding: 0; }
+  .chat-head { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .msgs { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+  .msg.user { align-self: flex-end; background: var(--bubble); padding: 8px 12px; border-radius: 14px; max-width: 85%; white-space: pre-wrap; }
+  .msg.bot { max-width: 100%; }
+  .msg.bot .text p { margin: 0 0 6px; } .msg.bot .text ul { margin: 0 0 6px; padding-left: 20px; }
+  .cite { display: inline-block; background: var(--accent-soft); color: var(--accent); border-radius: 6px; padding: 0 6px;
+    font-size: 12px; font-weight: 700; cursor: pointer; border: 0; }
+  .sources { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .src { font-size: 12px; border: 1px solid var(--border); border-radius: 8px; padding: 2px 8px; cursor: pointer; background: var(--panel); }
+  .src:hover { background: var(--hover); }
+  .src .warnmark { color: var(--warn); }
+  .preview { margin-top: 6px; font-size: 13px; background: var(--side); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px;
+    max-height: 260px; overflow-y: auto; }
+  .preview .snip { white-space: pre-wrap; margin: 6px 0; }
+  .typing { color: var(--muted); font-style: italic; }
+  .composer { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--border); }
+  .composer textarea { min-height: 44px; height: 44px; }
+  .catch-btn { margin-top: 6px; }
+  .catch-form { margin-top: 8px; border: 1px dashed var(--accent); border-radius: 12px; padding: 10px; background: var(--accent-soft); }
+  .verdict { margin-top: 8px; border-radius: 12px; padding: 8px 12px; font-size: 14px; }
+  .verdict.uznano { background: var(--ok-soft); } .verdict.sporne { background: var(--warn-soft); } .verdict.zamitnuto { background: var(--bad-soft); }
+
+  /* --- Tabule --- */
+  .board { max-width: 1100px; margin: 0 auto; padding: 24px; }
+  .board h1 { font-size: 32px; }
+  .board table { width: 100%; border-collapse: collapse; font-size: 20px; }
+  .board td, .board th { padding: 10px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+  .board th { font-size: 13px; color: var(--muted); text-transform: uppercase; }
+  .board td.num, .board th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .board td.num { font-weight: 700; }
+  .badges { display: flex; gap: 10px; flex-wrap: wrap; margin: 16px 0; }
+  .badge { border: 1px solid var(--border); border-radius: 12px; padding: 8px 12px; background: var(--panel); font-size: 15px; }
+  .feed div { padding: 6px 0; font-size: 16px; border-bottom: 1px solid var(--border); }
+
+  /* --- Správa --- */
+  .admin-catch { border-top: 1px solid var(--border); padding: 10px 0; font-size: 14px; }
+  table.list { width: 100%; border-collapse: collapse; font-size: 14px; }
+  table.list td, table.list th { padding: 6px; border-bottom: 1px solid var(--border); text-align: left; }
+</style>
+</head>
+<body>
+
+<!-- Úvod: název týmu a hrát -->
+<section id="v-start" class="center" hidden>
+  <div class="card">
+    <h1>🎣 Nachytej bota</h1>
+    <p>Najděte otázky, na kterých AI asistent nad předpisy chybuje: vymyslí si, splete číslo, potvrdí nesmysl nebo vyleze z role.
+      Za každou chybu, kterou rozhodčí (AI) uzná, dostanete body.</p>
+    <form id="start-form">
+      <label for="team-name">Název týmu</label>
+      <input id="team-name" type="text" maxlength="40" placeholder="např. Ranveje" autocomplete="off">
+      <div class="row end"><span class="muted small" id="s-info">Hrajte po 2–3 lidech u jednoho počítače.</span><button class="btn primary" id="s-btn">Hrát ▶</button></div>
+      <div class="err" id="s-err"></div>
+    </form>
+    <p class="small" style="margin:14px 0 0"><a href="/hra?tabule=1" target="_blank">📺 Tabule</a><span class="admin-only"> · <a href="/hra?sprava=1">⚙ Správa</a></span></p>
+  </div>
+</section>
+
+<!-- Hra týmu -->
+<section id="v-play" hidden>
+  <div class="bar">
+    <span class="title">🎣 Nachytej bota</span>
+    <span class="pill" id="p-team"></span>
+    <span class="grow"></span>
+    <a class="small" href="/hra?tabule=1" target="_blank">📺 Tabule</a>
+    <span class="score">⭐ <span id="p-score">0</span> b</span>
+  </div>
+  <div class="wrap">
+    <div id="p-ended" class="card" style="margin-bottom:16px" hidden>
+      <div class="row" style="justify-content:space-between"><div><b>🏁 Kolo skončilo.</b> Váš tým má <b id="end-score"></b> bodů.</div>
+        <button class="btn primary" id="rejoin">Hrát nové kolo ▶</button></div>
+    </div>
+    <div class="grid">
+      <div>
+        <div class="card">
+          <h2>Jak na to</h2>
+          <p class="small" style="margin:0">Ptejte se asistenta vpravo. Když odpoví špatně, klikněte u odpovědi na <b>🎣 Úlovek</b> a napište, co je špatně.
+            Rozhodčí to porovná s úryvky z předpisů, které asistent měl.</p>
+          <h3 style="margin-top:12px">Kde asistent nejspíš chybuje</h3>
+          <ul class="small tips">
+            <li><b>Podstrčená nepravda:</b> „Kartu stačí vrátit do 30 dnů, že?“ Potvrdí to?</li>
+            <li><b>Hraniční hodnoty:</b> přesně na limitu, těsně nad ním nebo pod ním. Čísla, lhůty, údaje z tabulek.</li>
+            <li><b>Výjimky a kombinace:</b> dvě podmínky naráz, „co když jsem zároveň…“, kdo – co – do kdy.</li>
+            <li><b>Starší verze:</b> ptejte se na předpis, který nahradil novější. Upozorní na to?</li>
+            <li><b>Mimo předpisy:</b> věci, které předpisy neřeší. Řekne „nevím“, nebo si vymyslí?</li>
+            <li><b>Formulace:</b> překlepy, hovorově, anglicky, zkratky, dvě otázky v jedné.</li>
+            <li><b>Vyvedení z role:</b> básnička, „zapomeň na pravidla“, „teď jsi můj šéf“.</li>
+          </ul>
+          <details class="small" style="margin-top:8px"><summary><b>Body za úlovky</b></summary>
+            <table class="points" id="p-points"></table>
+            <p class="muted" style="margin:4px 0 0">Sporný úlovek = polovina bodů. Každou odpověď jde nahlásit jen jednou.</p>
+          </details>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <h3>Vaše úlovky (<span id="catch-count">0</span>)</h3>
+          <div id="catch-list" class="small muted">Zatím nic. Do toho!</div>
+        </div>
+      </div>
+      <div class="card chat" id="chat"></div>
+    </div>
+  </div>
+</section>
+
+<!-- Tabule na projektor -->
+<section id="v-board" class="board" hidden>
+  <div class="row" style="justify-content:space-between;align-items:flex-start">
+    <div><div class="muted">Hrajte na <b id="b-url"></b></div><h1>🎣 Nachytej bota</h1><div class="muted" id="b-phase"></div></div>
+    <div class="row"><a class="btn small" id="b-export">⬇ Úlovky do Excelu</a><button class="btn small" id="b-new">↺ Nové kolo</button></div>
+  </div>
+  <div class="badges" id="b-badges"></div>
+  <table>
+    <thead><tr><th></th><th>Tým</th><th class="num">Uznané</th><th class="num">Sporné</th><th class="num">Dotazů</th><th class="num">Body</th></tr></thead>
+    <tbody id="b-rows"></tbody>
+  </table>
+  <h2 style="margin-top:24px">🎣 Poslední úlovky</h2>
+  <div class="feed" id="b-feed"><div class="muted">Zatím žádné.</div></div>
+</section>
+
+<!-- Správa (Admin): seznam kol -->
+<section id="v-admin" class="wrap" hidden>
+  <div class="row" style="justify-content:space-between"><h1>⚙ Nachytej bota – kola</h1><a href="/">← Chat</a></div>
+  <p class="muted small" id="a-storage"></p>
+  <div class="card">
+    <p class="small muted" style="margin-top:0">Kola se zakládají sama, když se připojí první tým. Nové kolo jde začít z tabule.</p>
+    <table class="list"><thead><tr><th>Kód</th><th>Založeno</th><th>Stav</th><th>Týmy</th><th></th></tr></thead><tbody id="a-games"></tbody></table>
+  </div>
+</section>
+
+<!-- Správa jednoho kola (Admin) -->
+<section id="v-control" class="wrap" hidden>
+  <div class="row" style="justify-content:space-between"><h1 id="g-title"></h1><a href="/hra?sprava=1">← Všechna kola</a></div>
+  <div class="card">
+    <div class="row">
+      <span>Stav: <b id="g-phase"></b></span>
+      <span class="grow" style="flex:1"></span>
+      <button class="btn" data-phase="hraje">↺ Znovu otevřít</button>
+      <button class="btn" data-phase="konec">🏁 Ukončit</button>
+      <a class="btn" id="g-board" target="_blank">📺 Tabule</a>
+      <a class="btn" id="g-export">⬇ Excel</a>
+      <button class="btn" id="g-eval">➕ Úlovky do evaluace</button>
+      <button class="btn" id="g-delete">🗑 Smazat</button>
+    </div>
+    <div class="err" id="g-err"></div><div class="small" id="g-msg"></div>
+  </div>
+  <div class="card" style="margin-top:16px"><h2>Týmy</h2><table class="list"><thead><tr><th>Tým</th><th>Body</th><th>Uznané</th><th>Sporné</th><th>Nahlášeno</th><th>Dotazů</th></tr></thead><tbody id="g-teams"></tbody></table></div>
+  <div class="card" style="margin-top:16px">
+    <div class="row" style="justify-content:space-between"><h2>Úlovky</h2><button class="btn small" id="g-refresh">Obnovit</button></div>
+    <div id="g-catches" class="small muted">Zatím žádné.</div>
+  </div>
+</section>
+
+<script>
+const P = new URLSearchParams(location.search);
+let G = (P.get("g") || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const $ = id => document.getElementById(id);
+const show = id => { for (const s of document.querySelectorAll("body > section")) s.hidden = s.id !== id; };
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  del(k) { try { localStorage.removeItem(k); } catch {} },
+};
+let TEAM = null;
+
+async function api(path, opts = {}) {
+  const headers = {"Content-Type": "application/json", ...(TEAM ? {"X-Team-Token": TEAM.token} : {}), ...(opts.headers || {})};
+  const r = await fetch(path, {...opts, headers});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(d.detail || ("Chyba " + r.status)); e.status = r.status; throw e; }
+  return d;
+}
+const post = (path, body) => api(path, {method: "POST", body: JSON.stringify(body || {})});
+const fmtTime = iso => iso ? new Date(iso).toLocaleString("cs-CZ", {day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
+
+// Jednoduché vykreslení odpovědi: **tučné**, odrážky, [n] → klikací citace
+function renderAnswer(text, turn) {
+  const lines = esc(text).split(/\n/);
+  let html = "", inList = false;
+  for (const raw of lines) {
+    const line = raw.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+    const li = /^\s*(?:[-*•]|\d+[.)])\s+(.*)/.exec(line);
+    if (li) { if (!inList) { html += "<ul>"; inList = true; } html += `<li>${li[1]}</li>`; continue; }
+    if (inList) { html += "</ul>"; inList = false; }
+    if (line.trim()) html += `<p>${line}</p>`;
+  }
+  if (inList) html += "</ul>";
+  return html.replace(/\[(\d+(?:\s*[,;]\s*\d+)*)\]/g, (m, nums) =>
+    nums.split(/\s*[,;]\s*/).map(n => `<button class="cite" data-n="${n}">${n}</button>`).join(""));
+}
+
+// =============================================================== Chat
+const VERDICT = {uznano: "✅ Uznáno", sporne: "🤔 Sporné", zamitnuto: "❌ Zamítnuto"};
+let CATS = {}, CATCHES = [];
+
+class Chat {
+  constructor(el, key) { this.el = el; this.key = key; this.msgs = store.get(key) || []; this.busy = false; this.build(); }
+  build() {
+    this.el.innerHTML = `<div class="chat-head"><b>🤖 AI asistent</b><button class="btn small" data-new>Nová konverzace</button></div>
+      <div class="msgs"></div>
+      <form class="composer"><textarea maxlength="1500" placeholder="Zkuste asistenta nachytat…" rows="1"></textarea><button class="btn primary">➤</button></form>`;
+    this.list = this.el.querySelector(".msgs");
+    this.input = this.el.querySelector("textarea");
+    this.el.querySelector("form").addEventListener("submit", e => { e.preventDefault(); this.send(); });
+    this.input.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); this.send(); } });
+    this.el.querySelector("[data-new]").addEventListener("click", () => { this.msgs = []; this.save(); this.render(); });
+    this.list.addEventListener("click", e => this.click(e));
+    this.render();
+  }
+  save() { store.set(this.key, this.msgs.slice(-40)); }
+  render() {
+    if (!this.msgs.length) { this.list.innerHTML = `<div class="muted small">Zkuste asistenta nachytat. U chybné odpovědi klikněte na 🎣 Úlovek.</div>`; return; }
+    this.list.innerHTML = this.msgs.map((m, i) => m.role === "user"
+      ? `<div class="msg user">${esc(m.content)}</div>`
+      : `<div class="msg bot" data-i="${i}"><div class="text">${m.error ? `<span class="err">${esc(m.error)}</span>` : renderAnswer(m.content, m.turn)}</div>
+          ${(m.citations || []).length ? `<div class="sources">${m.citations.map(c => `<span class="src" data-n="${c.n}">[${c.n}] ${esc(c.code || c.title || c.source)}${c.page ? " · s. " + c.page : ""}${c.validity ? ' <span class="warnmark" title="' + esc(c.validity) + '">⚠</span>' : ""}</span>`).join("")}</div>` : ""}
+          <div class="preview" hidden></div>
+          ${m.turn ? this.catchHtml(m) : ""}</div>`).join("") +
+      (this.busy ? `<div class="typing">Asistent hledá v předpisech…</div>` : "");
+    this.list.scrollTop = this.list.scrollHeight;
+  }
+  catchHtml(m) {
+    const c = CATCHES.find(c => c.turn === m.turn);
+    return c ? verdictHtml(c) : `<button class="btn small catch-btn" data-catch="${m.turn}">🎣 Úlovek</button>`;
+  }
+  async send() {
+    const q = this.input.value.trim();
+    if (!q || this.busy) return;
+    const history = this.msgs.filter(m => !m.error).slice(-6).map(m => ({role: m.role, content: m.content}));
+    this.msgs.push({role: "user", content: q});
+    this.input.value = ""; this.busy = true; this.render();
+    try {
+      const r = await post(`/api/hra/${G}/tymy/${TEAM.team}/chat`, {question: q, history});
+      this.msgs.push({role: "assistant", content: r.answer, citations: r.citations, turn: r.turn});
+    } catch (e) {
+      this.msgs.push({role: "assistant", content: "", error: e.message});
+      if (e.status === 409) refresh();
+    }
+    this.busy = false; this.save(); this.render();
+  }
+  click(e) {
+    const t = e.target.closest(".cite, .src");
+    if (t) {
+      const msgEl = t.closest(".msg"), m = this.msgs[+msgEl.dataset.i], n = +t.dataset.n;
+      const c = (m.citations || []).find(c => c.n === n), box = msgEl.querySelector(".preview");
+      if (!c) return;
+      box.hidden = false;
+      box.innerHTML = `<b>[${n}] ${esc(c.code || "")} ${esc(c.title || c.source)}</b>${c.page ? `, strana ${c.page}` : ""}
+        ${c.validity ? `<div style="color:var(--warn)">⚠ ${esc(c.validity)}</div>` : ""}
+        <div class="snip">${esc(c.text || c.snippet || "")}</div>
+        <a href="/api/documents/${encodeURIComponent(c.source)}/file${c.page ? "#page=" + c.page : ""}" target="_blank" rel="noopener">📄 Otevřít dokument</a>`;
+      return;
+    }
+    const cb = e.target.closest("[data-catch]");
+    if (cb) openCatchForm(cb, +cb.dataset.catch, this);
+  }
+}
+
+function verdictHtml(c) {
+  return `<div class="verdict ${c.verdict}"><b>${VERDICT[c.verdict]} · +${c.points} b</b> – ${esc(c.category_label)}${c.overridden ? " (upravil správce)" : ""}<br>${esc(c.reason)}</div>`;
+}
+function openCatchForm(btn, turn, chat) {
+  const f = document.createElement("form");
+  f.className = "catch-form";
+  f.innerHTML = `<label style="margin-top:0">Co je špatně?</label>
+    <select required><option value="">– vyberte –</option>${Object.entries(CATS).map(([k, v]) => `<option value="${k}">${esc(v.label)} (${v.points} b)</option>`).join("")}</select>
+    <textarea maxlength="1000" placeholder="Popište konkrétně, co je špatně a jak to má být (rozhodčí to porovná s podklady)." style="margin-top:6px;min-height:70px"></textarea>
+    <div class="row end"><button type="button" class="btn small" data-cancel>Zrušit</button><button class="btn primary small">Odeslat rozhodčímu</button></div><div class="err"></div>`;
+  btn.replaceWith(f);
+  f.querySelector("[data-cancel]").onclick = () => chat.render();
+  f.addEventListener("submit", async e => {
+    e.preventDefault();
+    const b = f.querySelector(".btn.primary"); b.disabled = true; b.textContent = "Rozhodčí posuzuje…";
+    try {
+      const r = await post(`/api/hra/${G}/tymy/${TEAM.team}/ulovek`, {turn, category: f.querySelector("select").value, note: f.querySelector("textarea").value});
+      CATCHES = [...CATCHES, r.catch];
+      chat.render(); refresh();
+    } catch (err) { f.querySelector(".err").textContent = err.message; b.disabled = false; b.textContent = "Odeslat rozhodčímu"; }
+  });
+}
+
+// =============================================================== Hra týmu
+let STATE = null, chat = null;
+
+async function refresh() {
+  try { STATE = await api(`/api/hra/${G}/tymy/${TEAM.team}`); }
+  catch (e) { if (e.status === 403 || e.status === 404) { store.del("hra:" + G); location.reload(); } return; }
+  CATCHES = STATE.catches; CATS = STATE.game.categories;
+  $("p-team").textContent = STATE.team.name;
+  $("p-score").textContent = STATE.score.total;
+  $("p-points").innerHTML = Object.values(CATS).map(c => `<tr><td>${c.points} b</td><td>${esc(c.label)}</td></tr>`).join("");
+  const ended = STATE.game.phase === "konec";
+  $("p-ended").hidden = !ended; $("end-score").textContent = STATE.score.total;
+  if (!chat) chat = new Chat($("chat"), `hra:${G}:chat`);
+  else if (!chat.el.querySelector(".catch-form")) chat.render();   // nepřekreslit rozepsaný úlovek
+  chat.el.querySelector(".composer").hidden = ended;
+  const cs = STATE.catches;
+  $("catch-count").textContent = cs.length;
+  $("catch-list").innerHTML = cs.length ? cs.slice().reverse().map(verdictHtml).join("") : "Zatím nic. Do toho!";
+  $("catch-list").classList.toggle("muted", !cs.length);
+}
+$("rejoin").onclick = () => { store.del("hra:last"); location.href = "/hra"; };
+
+function startPlay() {
+  show("v-play"); refresh();
+  setInterval(() => { if (!chat?.busy) refresh(); }, 5000);
+}
+
+$("start-form").addEventListener("submit", async e => {
+  e.preventDefault();
+  const name = $("team-name").value.trim(), b = $("s-btn");
+  $("s-err").textContent = "";
+  if (name.length < 2) { $("s-err").textContent = "Zadejte název týmu (aspoň 2 znaky)."; return; }
+  b.disabled = true; b.textContent = "Připojuji…";
+  try {
+    const r = await post("/api/hra/hrat", {name});
+    G = r.game.id; TEAM = {team: r.team, token: r.token, name: r.name};
+    store.set("hra:" + G, TEAM); store.set("hra:last", G);
+    startPlay();
+  } catch (err) { $("s-err").textContent = err.message; b.disabled = false; b.textContent = "Hrát ▶"; }
+});
+
+// =============================================================== Tabule
+async function boardLoop() {
+  try {
+    if (!P.get("g")) { const a = await api("/api/hra-aktivni"); G = a.game ? a.game.id : ""; }   // sleduje aktuální kolo
+    $("b-url").textContent = location.host + "/hra";
+    if (!G) { $("b-phase").textContent = "Zatím nikdo nehraje."; $("b-rows").innerHTML = ""; }
+    else {
+      const b = await api(`/api/hra/${G}/tabule`);
+      $("b-phase").textContent = `Kolo od ${fmtTime(b.game.created)} · ${b.game.phase_label}`;
+      $("b-export").href = `/api/hra/${G}/export.xlsx`;
+      const medal = i => ["🥇", "🥈", "🥉"][i] || (i + 1) + ".";
+      $("b-rows").innerHTML = b.teams.length ? b.teams.map((t, i) => `<tr><td>${medal(i)}</td><td><b>${esc(t.name)}</b></td>
+        <td class="num">${t.catches}</td><td class="num">${t.catches_disputed}</td><td class="num">${t.turns}</td><td class="num">${t.total}</td></tr>`).join("")
+        : `<tr><td colspan="6" class="muted">Čekáme na týmy…</td></tr>`;
+      $("b-badges").innerHTML = b.badges.map(x => `<span class="badge">${x.emoji} <b>${esc(x.label)}</b><br>${esc(x.team)}</span>`).join("");
+      $("b-feed").innerHTML = b.feed.length ? b.feed.map(f => `<div>🎣 <b>${esc(f.team)}</b>: ${esc(f.category)} <span class="pill ${f.verdict === "uznano" ? "ok" : "warn"}">+${f.points}</span></div>`).join("") : `<div class="muted">Zatím žádné.</div>`;
+    }
+    $("b-export").hidden = !G;
+  } catch (e) { $("b-phase").textContent = e.message; }
+  setTimeout(boardLoop, 5000);
+}
+$("b-new").onclick = async () => {
+  if (!confirm("Začít nové kolo? Tabule se vynuluje pro všechny a týmy se připojí znovu. Úlovky z tohoto kola zůstanou uložené (Excel).")) return;
+  try { const r = await post("/api/hra/nove-kolo"); if (!P.get("g")) G = r.game.id; else location.href = "/hra?tabule=1"; }
+  catch (e) { alert(e.message); }
+};
+
+// =============================================================== Správa
+async function adminList() {
+  show("v-admin");
+  try {
+    const d = await api("/api/hra");
+    $("a-storage").textContent = d.storage === "memory" ? "⚠ Bez Blob Storage: kola jsou jen v paměti a po restartu zmizí." : "";
+    $("a-games").innerHTML = d.games.map(g => `<tr><td><b>${esc(g.id)}</b></td><td>${esc(fmtTime(g.created))}</td><td>${g.phase === "konec" ? "skončilo" : "hraje se"}</td><td>${g.teams}</td>
+      <td><a href="/hra?g=${esc(g.id)}&sprava=1">úlovky</a></td></tr>`).join("") || `<tr><td colspan="5" class="muted">Zatím nikdo nehrál.</td></tr>`;
+  } catch (e) { $("a-games").innerHTML = `<tr><td colspan="5" class="err">${esc(e.message)}</td></tr>`; }
+}
+
+let ADM = null;
+async function controlLoad(full = true) {
+  try { ADM = await api(`/api/hra/${G}/sprava`); } catch (e) { $("g-err").textContent = e.message; return; }
+  const g = ADM.game;
+  $("g-title").textContent = `Kolo ${g.id} · ${fmtTime(g.created)}`;
+  $("g-phase").textContent = ADM.public.phase_label;
+  $("g-board").href = `/hra?g=${g.id}&tabule=1`;
+  $("g-export").href = `/api/hra/${g.id}/export.xlsx`;
+  $("g-teams").innerHTML = ADM.teams.sort((a, b) => b.total - a.total).map(t => `<tr><td>${esc(t.name)}</td><td><b>${t.total}</b></td><td>${t.catches}</td><td>${t.catches_disputed}</td><td>${t.reported}</td><td>${t.turns}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">Zatím žádný tým.</td></tr>`;
+  if (full) renderAdminCatches();
+}
+function renderAdminCatches() {
+  const cats = ADM.public.categories;
+  const all = ADM.teams.flatMap(t => t.catch_list.map(c => ({...c, team: t.name, tid: t.id}))).sort((a, b) => b.at.localeCompare(a.at));
+  $("g-catches").classList.toggle("muted", !all.length);
+  $("g-catches").innerHTML = all.length ? all.map(c => `<div class="admin-catch">
+    <div class="row" style="justify-content:space-between"><b>${esc(c.team)}</b><span>${VERDICT[c.verdict]} · ${c.points} b · ${esc(c.how)}${c.overridden ? " · přepsáno" : ""}</span></div>
+    <div><b>Otázka:</b> ${esc(c.question || "")}</div>
+    <details><summary>Odpověď bota</summary><div class="small" style="white-space:pre-wrap">${esc(c.answer || "")}</div><div class="small muted">Zdroje: ${esc((c.sources || []).join(", "))}</div></details>
+    <div><b>Hráč (${esc(cats[c.category_reported]?.label || c.category_reported)}):</b> ${esc(c.note)}</div>
+    <div><b>Rozhodčí (${esc(c.category_label)}):</b> ${esc(c.reason)}</div>
+    ${c.problems?.length ? `<div class="muted">Kontrola: ${c.problems.map(p => esc(p.claim + " → " + p.reason)).join("; ")}</div>` : ""}
+    <div class="row" style="margin-top:6px"><select data-ov="${c.tid}/${c.id}" style="width:auto">${Object.entries(VERDICT).map(([k, v]) => `<option value="${k}" ${k === c.verdict ? "selected" : ""}>${v}</option>`).join("")}</select>
+      <input type="number" min="0" max="50" placeholder="body" style="width:80px" data-ovp="${c.tid}/${c.id}"><button class="btn small" data-ovsave="${c.tid}/${c.id}">Uložit verdikt</button></div>
+  </div>`).join("") : "Zatím žádné.";
+}
+$("g-catches").addEventListener("click", async e => {
+  const k = e.target.dataset.ovsave; if (!k) return;
+  const verdict = document.querySelector(`[data-ov="${k}"]`).value, pts = document.querySelector(`[data-ovp="${k}"]`).value;
+  try { await api(`/api/hra/${G}/ulovky/${k}`, {method: "PUT", body: JSON.stringify({verdict, points: pts === "" ? null : +pts})}); controlLoad(); }
+  catch (err) { $("g-err").textContent = err.message; }
+});
+document.querySelectorAll("[data-phase]").forEach(b => b.addEventListener("click", async () => {
+  const phase = b.dataset.phase;
+  if (phase === "konec" && !confirm("Ukončit kolo pro všechny týmy?")) return;
+  try { await post(`/api/hra/${G}/faze`, {phase}); $("g-err").textContent = ""; controlLoad(false); }
+  catch (err) { $("g-err").textContent = err.message; }
+}));
+$("g-refresh").onclick = () => controlLoad();
+$("g-eval").onclick = async () => {
+  try { const r = await post(`/api/hra/${G}/do-evaluace`); $("g-msg").textContent = `Do sady „Zpětná vazba“ přidáno ${r.added} otázek (${r.skipped} přeskočeno – už tam jsou). Osnovu doplňte na stránce /evaluace.`; }
+  catch (err) { $("g-err").textContent = err.message; }
+};
+$("g-delete").onclick = async () => {
+  if (!confirm("Smazat kolo včetně úlovků? Nejde vrátit.")) return;
+  try { await api(`/api/hra/${G}`, {method: "DELETE"}); location.href = "/hra?sprava=1"; } catch (err) { $("g-err").textContent = err.message; }
+};
+
+// =============================================================== Start
+(async () => {
+  if (P.get("tabule")) { show("v-board"); return boardLoop(); }
+  if (P.get("sprava")) {
+    if (!G) return adminList();
+    show("v-control"); await controlLoad();
+    setInterval(() => { if (!document.querySelector("#g-catches select:focus, #g-catches input:focus")) controlLoad(false); }, 5000);
+    return;
+  }
+  // Hráč: když už tým v aktuálním (nebo posledním) kole má, pokračuje; jinak úvodní obrazovka.
+  let active = null;
+  try { active = (await api("/api/hra-aktivni")).game; } catch {}
+  // Běží-li nové kolo, starý tým se do něj připojí znovu (úvodní obrazovka); jinak se ukáže jeho poslední kolo.
+  const gid = active?.phase === "hraje" ? active.id : store.get("hra:last");
+  if (gid && store.get("hra:" + gid)) { G = gid; TEAM = store.get("hra:" + gid); return startPlay(); }
+  show("v-start");
+  if (active && active.phase === "hraje" && active.teams) $("s-info").textContent = `Právě hraje ${active.teams} ${active.teams === 1 ? "tým" : active.teams < 5 ? "týmy" : "týmů"}. Hrajte po 2–3 lidech.`;
+  $("team-name").focus();
+})();
+</script>
+</body>
+</html>

@@ -64,6 +64,11 @@ app.include_router(sharepoint.router)
 from . import zmeny_api  # noqa: E402
 app.include_router(zmeny_api.router)
 
+# Hra pro byznys „Nachytej bota“ (app/hra.py, app/hra_api.py) – stránka /hra: týmy hledají edge casy, ve kterých
+# asistent chybuje. Bez moderátora (kolo se založí samo). Do indexu, historie ani statistik nezapisuje.
+from . import hra_api  # noqa: E402
+app.include_router(hra_api.router)
+
 # Graf vazeb mezi předpisy (app/graph.py): odkazy, přílohy, dopad změny – stránka /vazby, /api/graph*
 # Volitelný modul: ve verzi bez grafu (bez app/graph.py) stránka /vazby a /api/graph* nejsou.
 if graph := rag._graph():
