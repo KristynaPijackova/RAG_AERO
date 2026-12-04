@@ -30,16 +30,12 @@ def main() -> None:
 
     res = rag.answer(a.question, debug=a.debug, answer_check=a.check, source=a.source, doc_scan=a.doc_scan, explore=a.explore, depth=a.depth,
                      **search_params(a))
-    if (scan := (res.get("query") or {}).get("doc_scan")):
-        pass
     if (x := (res.get("query") or {}).get("explore")) and x.get("rounds"):
         print("Dohledání okolí:", "; ".join(f"{r.get('kind')} {r.get('stav', '')} +{r.get('added', 0)}"
-                                             + (f" („{r['hledat']}“)" if r.get("hledat") else "") for r in x["rounds"]), "
-")
+                                             + (f" („{r['hledat']}“)" if r.get("hledat") else "") for r in x["rounds"]), "\n")
     if (scan := (res.get("query") or {}).get("doc_scan")):
         print(f"Průchod dokumentem: {scan.get('status')} – {res.get('mode')}"
-              + (f" ({scan['reason']})" if scan.get("reason") else "") + "
-")
+              + (f" ({scan['reason']})" if scan.get("reason") else "") + "\n")
     if a.debug and "debug" in res:
         print("Dotazy do vyhledávání:", " | ".join(res["debug"]["queries"]))
         for m in res["debug"]["messages"]:

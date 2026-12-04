@@ -20,7 +20,7 @@ def main() -> None:
         print(f"  {d['name']}: {d['chunks']} částí")
     types = rag.list_doc_types()
     print(f"Typy dokumentů: {', '.join(types) or '-'}")
-    print(f"Originály v úložišti: {len(az.list_blobs())}")
+    print(f"Originály v úložišti: {sum(1 for n in az.list_blobs() if not n.startswith('_'))}")
     print("\nKonfigurace:")
     for k, v in cfg.as_dict().items():
         print(f"  {k}: {v}")
