@@ -565,11 +565,19 @@ def upload_blob(name: str, data: bytes, content_type: str, metadata: dict[str, s
     se uloží k blobu, aby přežila přeindexování. Hodnoty se kódují, hlavičky smí být jen ASCII."""
     meta = {f"x-ms-meta-{k}": quote(str(v)) for k, v in (metadata or {}).items() if v}
     container, name = _blob_loc(name, container)
-    r = _check("Storage upload", _request(
-        "Storage upload", "PUT", f"{BLOB_ENDPOINT}/{container}/{quote(name)}",
-        lambda: {**_blob_headers(), "x-ms-blob-type": "BlockBlob",
-                 "Content-Type": content_type or "application/octet-stream", **meta},
-        data=data))
+
+    def put() -> requests.Response:
+        return _request("Storage upload", "PUT", f"{BLOB_ENDPOINT}/{container}/{quote(name)}",
+                        lambda: {**_blob_headers(), "x-ms-blob-type": "BlockBlob",
+                                 "Content-Type": content_type or "application/octet-stream", **meta},
+                        data=data)
+    r = put()
+    if r.status_code == 404 and r.headers.get("x-ms-error-code") == "ContainerNotFound":
+        # Kontejner ještě neexistuje (nové prostředí, jiný AZURE_STORAGE_CONTAINER) → založit a zapsat znovu
+        log.warning("Storage: kontejner %s neexistuje – zakládám ho", container)
+        ensure_container(container)
+        r = put()
+    _check("Storage upload", r)
     return (r.headers.get("ETag") or "").strip('"')
 
 
