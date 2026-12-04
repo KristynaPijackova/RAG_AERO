@@ -97,11 +97,12 @@ try {
 
 Write-Step '5/5 Přepínám Container App na novou image'
 Invoke-Az containerapp update -n $web -g $ResourceGroup --image $image -o none
-# Job evaluace (caj-*-eval, pokud existuje) poběží na stejné verzi kódu jako web
-$evalJob = & az containerapp job list -g $ResourceGroup --query "[?ends_with(name, '-eval')].name | [0]" -o tsv 2>$null
-if ($evalJob) {
-    Invoke-Az containerapp job update -n $evalJob -g $ResourceGroup --image $image -o none
-    Write-Host "  Job evaluace $evalJob přepnut na $image"
+# Joby (evaluace caj-*-eval, synchronizace caj-*-sync – pokud existují) poběží na stejné verzi kódu jako web
+# (stejně jako fáze Deploy v azure-pipelines.yml)
+$jobs = @(& az containerapp job list -g $ResourceGroup --query "[?ends_with(name, '-sync') || ends_with(name, '-eval')].name" -o tsv 2>$null)
+foreach ($job in $jobs | Where-Object { $_ }) {
+    Invoke-Az containerapp job update -n $job -g $ResourceGroup --image $image -o none
+    Write-Host "  Job $job přepnut na $image"
 }
 Invoke-Az containerapp ingress update -n $web -g $ResourceGroup --target-port $TargetPort -o none | Out-Null
 $fqdn = Invoke-Az containerapp show -n $web -g $ResourceGroup --query properties.configuration.ingress.fqdn -o tsv
