@@ -28,12 +28,11 @@
     .then(me => {
       document.documentElement.dataset.role = me.role || "user";
       const apply = () => {
-        // <span data-me-name> → jméno, <span data-me-role> → štítek role, <a data-logout> → jen při Entra ID
+        // <span data-me-name> → jméno, <span data-me-role> → štítek role, <a data-logout> = Odhlásit, vidět vždy
         document.querySelectorAll("[data-me-name]").forEach(el => { if (me.user) el.textContent = me.user; });
         document.querySelectorAll("[data-me-role]").forEach(el => {
           if (me.role_label) { el.textContent = me.role_label; el.className = "role-badge"; el.hidden = false; }
         });
-        document.querySelectorAll("[data-logout]").forEach(el => { el.hidden = me.auth_mode !== "entra"; });
       };
       document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", apply) : apply();
       return me;

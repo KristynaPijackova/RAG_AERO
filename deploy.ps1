@@ -254,10 +254,11 @@ Write-Ok "Deployment '$deploymentName' dokončen."
 # -----------------------------------------------------------------------------
 Write-Step '5/6 Redirect URI v app registraci'
 # -----------------------------------------------------------------------------
-# Přihlášení dělá aplikace (MSAL): návrat po přihlášení na /auth/callback, po odhlášení na /auth/odhlaseno.
+# Přihlášení dělá aplikace (MSAL): návrat po přihlášení na /auth/callback. Odhlášení je jen z aplikace (SSO_LOGOUT=app),
+# další redirect URI nepotřebuje; /auth/odhlaseno je potřeba jen při SSO_LOGOUT=microsoft (už zapsaná se nemaže).
 # Ostatní redirect URI app registrace (např. jiné aplikace) se zachovají, odebere se jen starý Easy Auth callback.
 $webBase = "https://$($o.webFqdn.value)"
-$redirectUris = @("$webBase/auth/callback", "$webBase/auth/odhlaseno")
+$redirectUris = @("$webBase/auth/callback")
 if ($EntraClientIdKvName -and -not $SkipAuth) {
     $ssoKv = if ($SsoKeyVaultName) { $SsoKeyVaultName } else { $o.keyVaultName.value }
     $clientId = & az keyvault secret show --vault-name $ssoKv -n $EntraClientIdKvName --query value -o tsv 2>$null

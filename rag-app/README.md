@@ -158,8 +158,10 @@ Bez vyskakovacích oken, jen přesměrování v rámci stránky. Po přihlášen
 | `SESSION_HOURS` | volitelné – platnost přihlášení, výchozí `8` | hodnota |
 | `SSO_REDIRECT_URI` | volitelné – výchozí `https://<adresa aplikace>/auth/callback` | hodnota |
 
-- **App registrace → Authentication → Web → Redirect URIs:** `https://<fqdn>/auth/callback` a `https://<fqdn>/auth/odhlaseno`
-  (návrat po odhlášení). ID tokens zaškrtávat netřeba (kód se mění za tokeny na serveru). `deploy.ps1` je doplní sám.
+- **App registrace → Authentication → Web → Redirect URIs:** `https://<fqdn>/auth/callback`. ID tokens zaškrtávat netřeba
+  (kód se mění za tokeny na serveru). `deploy.ps1` ji doplní sám. Front-channel logout URL nechte prázdné.
+- **Odhlášení** (`/auth/logout`) smaže jen cookie aplikace, účet Microsoft zůstane přihlášený (`SSO_LOGOUT=app`, výchozí).
+  `SSO_LOGOUT=microsoft` odhlásí i z účtu Microsoft – pak přidejte redirect URI `https://<fqdn>/auth/odhlaseno`.
 - Odkaz na Key Vault v Container App: **Settings → Secrets → Add → Key Vault reference** (identita aplikace,
   URL bez verze), pak u env proměnné **Source = Reference a secret**. Změna v KV se projeví po restartu revize.
 - Nový client secret = všichni se přihlásí znovu (cookie je podepsaná klíčem odvozeným ze secretu), pokud není nastavený `SESSION_SECRET`.

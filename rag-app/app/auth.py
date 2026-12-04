@@ -11,6 +11,10 @@ Režimy (env AUTH_MODE):
             SESSION_SECRET     – volitelné; klíč pro podpis cookie. Bez něj se odvodí ze SSO_CLIENT_SECRET
                                  (nový client secret pak všechny odhlásí, což nevadí).
             SESSION_HOURS      – jak dlouho platí přihlášení (výchozí 8 h), pak se přihlásí znovu (většinou bez hesla, SSO)
+            SSO_LOGOUT         – app (výchozí): „Odhlásit“ smaže jen cookie aplikace, účet Microsoft zůstane přihlášený
+                                 a v app registraci stačí redirect URI /auth/callback;
+                                 microsoft: odhlásí i z účtu Microsoft a vrátí na /auth/odhlaseno
+                                 (to pak musí být v app registraci jako další redirect URI)
           Po přihlášení si aplikace uloží do podepsané cookie (HttpOnly, Secure, SameSite=Lax) jen object ID,
           jméno a roli – žádné tokeny. Cookie nejde změnit bez znalosti klíče.
           Role se určí z claimů `roles` (app role) a `groups` (object ID skupin) v ID tokenu:
@@ -70,6 +74,9 @@ SSO_TENANT_ID = os.getenv("SSO_TENANT_ID", "").strip()
 SSO_CLIENT_SECRET = os.getenv("SSO_CLIENT_SECRET", "").strip()
 SSO_REDIRECT_URI = os.getenv("SSO_REDIRECT_URI", "").strip()
 SESSION_HOURS = float(os.getenv("SESSION_HOURS", "8"))
+SSO_LOGOUT = os.getenv("SSO_LOGOUT", "app").strip().lower()
+if SSO_LOGOUT not in ("app", "microsoft"):
+    raise RuntimeError(f"Neznámý SSO_LOGOUT={SSO_LOGOUT!r} (povolené: app, microsoft)")
 _SESSION_SECRET = os.getenv("SESSION_SECRET", "").strip() or (
     hmac.new(SSO_CLIENT_SECRET.encode(), b"rag-session-cookie", hashlib.sha256).hexdigest() if SSO_CLIENT_SECRET else "")
 
@@ -242,18 +249,33 @@ def callback(request: Request):
 
 @router.get("/auth/logout", include_in_schema=False)
 def logout(request: Request):
-    if MODE != "entra":
-        return RedirectResponse("/", status_code=302)
-    query = urlencode({"post_logout_redirect_uri": _base_url(request) + LOGGED_OUT_PATH})
-    response = RedirectResponse(f"https://login.microsoftonline.com/{SSO_TENANT_ID}/oauth2/v2.0/logout?{query}",
-                                status_code=302)
+    """Smaže cookie aplikace. Výchozí (SSO_LOGOUT=app) rovnou ukáže stránku Odhlášeno – účet Microsoft zůstane
+    přihlášený (další přihlášení většinou bez hesla) a Entra ID žádnou další redirect URI nepotřebuje.
+    SSO_LOGOUT=microsoft odhlásí i z účtu Microsoft a ten vrátí uživatele na /auth/odhlaseno."""
+    if MODE == "basic":
+        # sdílené jméno a heslo si pamatuje prohlížeč – aplikace ho smazat neumí
+        return _page("Odhlášení", "<p>Aplikace používá společné jméno a heslo, které si pamatuje prohlížeč. "
+                     "Odhlásíte se zavřením všech oken prohlížeče.</p><p><a href=\"/\">Zpět do aplikace</a></p>")
+    if MODE == "off":
+        return _page("Odhlášení", "<p>Přihlášení je v této instalaci vypnuté (AUTH_MODE=off), "
+                     "takže není z čeho se odhlásit.</p><p><a href=\"/\">Zpět do aplikace</a></p>")
+    if SSO_LOGOUT == "microsoft":
+        query = urlencode({"post_logout_redirect_uri": _base_url(request) + LOGGED_OUT_PATH})
+        response = RedirectResponse(f"https://login.microsoftonline.com/{SSO_TENANT_ID}/oauth2/v2.0/logout?{query}",
+                                    status_code=302)
+    else:
+        response = RedirectResponse(LOGGED_OUT_PATH, status_code=302)
     response.delete_cookie(SESSION_COOKIE, path="/")
+    response.delete_cookie(LOGIN_COOKIE, path="/")
     return response
 
 
 @router.get(LOGGED_OUT_PATH, include_in_schema=False)
 def logged_out():
-    return _page("Odhlášeno", '<p>Byli jste odhlášeni z aplikace.</p><p><a href="/auth/login">Přihlásit se znovu</a></p>')
+    note = ("" if SSO_LOGOUT == "microsoft" else
+            "<p>Účet Microsoft v prohlížeči zůstává přihlášený, proto vás další přihlášení většinou pustí bez hesla. "
+            "Na sdíleném počítači se odhlaste i z účtu Microsoft (nebo zavřete prohlížeč).</p>")
+    return _page("Odhlášeno", f'<p>Byli jste odhlášeni z aplikace.</p>{note}<p><a href="/auth/login">Přihlásit se znovu</a></p>')
 
 
 # --- Společné -----------------------------------------------------------------------

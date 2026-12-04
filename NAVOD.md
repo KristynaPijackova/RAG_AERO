@@ -164,7 +164,7 @@ Co skript dělá:
 2. sestaví IP allowlist služeb (`-AllowMyIp`, `-ServiceAllowedIpRanges`),
 3. vytvoří app registraci (ID tokeny, `api://<clientId>`, service principal, secret),
 4. spustí Bicep deployment (parametry předává přes dočasný soubor, ne v příkazové řádce),
-5. doplní do app registrace redirect URI `https://<web-fqdn>/auth/callback` a `https://<web-fqdn>/auth/odhlaseno`,
+5. doplní do app registrace redirect URI `https://<web-fqdn>/auth/callback`,
 6. vypíše adresy a další kroky.
 
 ---
@@ -288,8 +288,9 @@ Konfigurace jsou env proměnné Container App, hodnoty jako odkazy na Key Vault 
 ./deploy.ps1 ... -EntraClientIdKvName AgentNorma-rag-app-sso-app-id -EntraTenantIdKvName AgentNorma-rag-app-sso-tenant-id -EntraClientSecretKvName AgentNorma-rag-app-sso-secret
 ```
 
-V app registraci musí být (platforma **Web**) redirect URI `https://<fqdn>/auth/callback` a `https://<fqdn>/auth/odhlaseno`
-(`deploy.ps1` je doplní, pokud na to máte oprávnění).
+V app registraci musí být (platforma **Web**) redirect URI `https://<fqdn>/auth/callback`
+(`deploy.ps1` ji doplní, pokud na to máte oprávnění). „Odhlásit“ odhlásí jen z aplikace, účet Microsoft zůstane
+přihlášený. Odhlášení i z účtu Microsoft: env `SSO_LOGOUT=microsoft` a další redirect URI `https://<fqdn>/auth/odhlaseno`.
 
 Doporučení: omezit přístup jen na konkrétní lidi/skupinu:
 
