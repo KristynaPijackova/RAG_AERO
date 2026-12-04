@@ -32,15 +32,15 @@ def main() -> None:
     p = setup(__doc__)
     p.add_argument("paths", nargs="*", type=Path, help="soubory nebo složky")
     p.add_argument("--from-blob", action="store_true", help="zpracovat všechny originály z Blob Storage")
-    p.add_argument("--reset", action="store_true", help="před nahráním smazat celý index (jen s --from-blob)")
+    p.add_argument("--reset", action="store_true", help="před nahráním smazat celý index (jen s --from-blob; jen při nekompatibilní změně "
+                        "schématu – bez něj se přeindexuje za provozu po dokumentech)")
     p.add_argument("--doc-type", default=None, help="typ dokumentu pro všechny soubory (jinak z názvu TYP__nazev)")
     add_chunk_args(p)
     a = p.parse_args()
 
     if a.from_blob:
-        if not a.reset:
-            p.error("--from-blob se používá s --reset (index se staví znovu z úložiště)")
-        results = rag.reindex_all(strategy=a.strategy, size=a.size, overlap=a.overlap, enrich_mode=a.enrich)
+        results = rag.reindex_all(strategy=a.strategy, size=a.size, overlap=a.overlap, enrich_mode=a.enrich,
+                                  recreate=a.reset)
     else:
         files = _files(a.paths)
         if not files:

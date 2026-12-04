@@ -216,9 +216,36 @@ class GraphError(RuntimeError):
         self.status = status
 
 
+def _token_claims() -> dict:
+    """Payload aktuálního tokenu (bez ověření podpisu) – jen pro diagnostiku."""
+    import base64
+    try:
+        payload = _token[0].split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except Exception:
+        return {}
+
+
+def _hint_401() -> str:
+    # Token jsme od Entra ID dostali (špatný secret / tenant / client ID by selhal už v get_token),
+    # Graph ho ale odmítl. Typicky v něm chybí application permission (claim roles).
+    c = _token_claims()
+    if not c:
+        return " – Graph token odmítl: chybí application permission Sites.Selected (Microsoft Graph) s admin consentem?"
+    roles = c.get("roles") or []
+    info = f" [token: tid={c.get('tid', '?')}, appid={c.get('appid', '?')}, roles={', '.join(roles) or '—'}]"
+    if not roles:
+        return (" – Graph token odmítl: neobsahuje žádné application permission (roles je prázdné). Přidejte app registraci"
+                " Microsoft Graph → Application permission Sites.Selected a udělte admin consent"
+                " (Grant admin consent v tenantu, kde je SharePoint). Pozor: Sites.Selected pod „SharePoint“ nestačí,"
+                " a Delegated permission také ne." + info)
+    return (" – Graph token odmítl: zkontrolujte, že SP_TENANT_ID je tenant, kde je SharePoint, a že je app registrace"
+            " v tomto tenantu nainstalovaná (enterprise application / admin consent)." + info)
+
+
 def _hint(status: int) -> str:
     if status == 401:
-        return " – token odmítnut: zkontrolujte SP_TENANT_ID / SP_CLIENT_ID / SP_CLIENT_SECRET (neexpiroval secret?)."
+        return _hint_401()
     if status == 403:
         return (" – přístup odepřen: app registrace potřebuje Microsoft Graph → Application permission Sites.Selected"
                 " s admin consentem a na této lokalitě udělené oprávnění Read (Grant-PnPAzureADAppSitePermission).")

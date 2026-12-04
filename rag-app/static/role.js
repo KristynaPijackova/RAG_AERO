@@ -13,7 +13,19 @@
   // (většinou bez hesla, SSO) a vrátit se na stejnou stránku. Bez vyskakovacích oken, jen přesměrování.
   const origFetch = window.fetch.bind(window);
   let redirecting = false;
+  // Indexy vybrané v chatu (Nastavení → Indexy, static/indexy.js) jdou s každým voláním API v hlavičce
+  // X-Rag-Indexes – chat, seznam dokumentů i náhledy pak pracují se stejným výběrem. Backend ho zúží na povolené.
+  const selectedIndexes = () => { try { return JSON.parse(localStorage.getItem("rag-indexes") || "[]"); } catch { return []; } };
   window.fetch = async (...args) => {
+    const url = typeof args[0] === "string" ? args[0] : (args[0] instanceof URL ? args[0].href : null);
+    const sel = selectedIndexes();
+    if (url && sel.length && new URL(url, location.href).origin === location.origin && new URL(url, location.href).pathname.startsWith("/api/")) {
+      const opts = { ...(args[1] || {}) };
+      const h = new Headers(opts.headers || {});
+      if (!h.has("X-Rag-Indexes")) h.set("X-Rag-Indexes", sel.join(","));
+      opts.headers = h;
+      args = [args[0], opts];
+    }
     const r = await origFetch(...args);
     if (r.status === 401 && r.headers.get("X-Login-Required") && !redirecting) {
       redirecting = true;

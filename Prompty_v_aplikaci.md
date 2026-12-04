@@ -47,6 +47,8 @@ Stránka Změny v předpisu (/zmeny) jazykový model nepoužívá: vyznačené p
 | Přeformulování otázky | Přeformulovat dotaz = vždy přepsat | Udělá z otázky samostatný dotaz pro hledání. |
 | Více formulací dotazu (RRF) | Přeformulovat dotaz = víc variant | Vytvoří {n} formulací dotazu. Symbol {n} musí zůstat. |
 
+Prompty v této části mění jen dotaz pro vyhledávání, ne odpověď: model odpovídá na původní otázku, jen z jiných úryvků. První otázka konverzace se nepřepisuje nikdy. V režimu „automaticky“ (výchozí) otázku přepisuje prompt „Navazuje otázka…“, prompt „Přeformulování otázky“ se použije jen v režimu „vždy přepsat“. Jak se dotaz přepsal, ukazuje chat pod každou odpovědí („hledáno jako …“, u víc variant všechny formulace).
+
 ### 4. Chat – hledání a výběr úryvků
 
 | Prompt | Kde v aplikaci | Co má dělat |

@@ -104,14 +104,20 @@ PROMPTS: list[dict] = [
     # --- 3. Otázka ----------------------------------------------------------------
     {"key": "followup_detect", "section": "otazka", "src": ("app.rag", "FOLLOWUP_PROMPT"), "test": "chat", "json": True,
      "title": "Navazuje otázka na předchozí konverzaci?",
-     "where": "Chat → Nastavení → Přeformulovat dotaz = „automaticky“ (výchozí). Běží u každé otázky s historií.",
+     "where": "Chat → Nastavení → Přeformulovat dotaz = „automaticky“ (výchozí). Běží u každé otázky s historií "
+              "(první otázka konverzace se nepřepisuje).",
      "what": "Pozná, jestli otázka bez konverzace nedává smysl („A na ploše?“, „ten předpis“), a jen tehdy ji "
-             "doplní o kontext; u navazující otázky se přidají i úryvky z předpisu předchozí odpovědi.",
+             "sám přepíše na samostatný dotaz (pole „dotaz“ v JSON); u navazující otázky se přidají i úryvky "
+             "z předpisu předchozí odpovědi. Mění jen dotaz pro vyhledávání, ne odpověď.",
      "tips": "Přidejte typické zkrácené otázky z provozu. Formát JSON nechte."},
     {"key": "rewrite", "section": "otazka", "src": ("app.rag", "REWRITE_PROMPT"), "test": "chat",
      "title": "Přeformulování otázky na dotaz pro vyhledávání",
-     "where": "Chat → Nastavení → Přeformulovat dotaz = „vždy přepsat“, nebo „automaticky“ u navazující otázky.",
-     "what": "Z poslední otázky a konverzace udělá samostatný dotaz (doplní jména, dokumenty, témata). Neodpovídá na něj.",
+     "where": "Chat → Nastavení → Přeformulovat dotaz = „vždy přepsat“ – jen tam. Běží až od druhé otázky konverzace "
+              "(první se nepřepisuje). V režimu „automaticky“ (výchozí) otázku přepisuje prompt „Navazuje otázka na "
+              "předchozí konverzaci?“, ne tento.",
+     "what": "Z poslední otázky a konverzace udělá samostatný dotaz (doplní jména, dokumenty, témata). Neodpovídá na něj. "
+             "Mění jen dotaz pro vyhledávání – model pak odpovídá na původní otázku. Jak byl dotaz přepsán, "
+             "ukazuje chat pod odpovědí („hledáno jako …“).",
      "tips": "Můžete přidat, ať rozepisuje interní zkratky nebo zachovává kódy směrnic."},
     {"key": "multi", "section": "otazka", "src": ("app.rag", "MULTI_PROMPT"), "test": "chat", "json": True,
      "fmt": ("n",),

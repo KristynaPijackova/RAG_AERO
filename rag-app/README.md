@@ -39,13 +39,16 @@ automaticky přejde na čisté hybridní vyhledávání. Režim je vidět u zdro
 | [docs/TECHNICKY_PRUVODCE.md](docs/TECHNICKY_PRUVODCE.md) | **Technický průvodce**: všechny techniky, parametry, evaluace, odkazy na MS Learn |
 | [app/zmeny.py](app/zmeny.py), [app/zmeny_api.py](app/zmeny_api.py), [static/zmeny.html](static/zmeny.html) | Změny v předpisu: detekce vyznačených změn (PDF zvýraznění/anotace, DOCX revize), kontrola a schválení správcem (`/zmeny`) |
 | [app/rag.py](app/rag.py) | Indexace, přeindexování, vyhledávání (4 režimy + filtry), odpověď |
+| [app/indexy.py](app/indexy.py) | Více indexů a kontejnerů: registr (`nastaveni/indexy.json`), výchozí index pro všechny, přístup k dalším podle app rolí / skupin / UPN; v chatu jde hledat ve více indexech najednou (hlavička `X-Rag-Indexes`), nahrání a přeindexování volí cílový index a kontejner. API `/api/indexes*`, `/api/containers` |
 | [app/main.py](app/main.py) | API (viz níže) |
 | [static/index.html](static/index.html) | Frontend (bez buildu, čisté HTML + JS) |
 | [scripts/](scripts/) | CLI pro samostatné volání funkcí (`ask`, `search`, `chunks`, `ingest`, `stats`, `reset_index`) |
 | [eval/](eval/) | Sada otázek, `run_eval.py` (hit@k, MRR, správnost, groundedness), `sweep.py`, `generate_questions.py`, `azure_ai_eval.py` |
 
-API: `POST /api/chat`, `POST /api/chat/stream` (NDJSON), `POST /api/upload`, `POST /api/reindex`,
-`GET /api/documents`, `DELETE /api/documents/{name}`, `GET /api/config`, `GET /api/stats`, `POST /api/feedback`.
+API: `POST /api/chat`, `POST /api/chat/stream` (NDJSON), `POST /api/upload`, `POST /api/reindex`
+(spustí přeindexování na pozadí, vrátí 202; průběh `GET /api/reindex` – stav je i v blobu `_rag-reindex/status.json`,
+protože ingress Container Apps ukončí požadavek po 240 s), `GET /api/documents`, `DELETE /api/documents/{name}`,
+`GET /api/config`, `GET /api/stats`, `POST /api/feedback`.
 
 ## Co se ladí na workshopu
 
@@ -54,7 +57,7 @@ Místa jsou v kódu označená `# WORKSHOP:`.
 | Co | Kde |
 |---|---|
 | Režim vyhledávání, počet úryvků, filtr typu dokumentu | panel *Vyhledávání* ve frontendu, nebo `--mode`, `--top-k`, `--doc-type` ve skriptech |
-| Chunking (strategie, délka, překryv) | panel *Chunking* → *Přeindexovat všechny dokumenty*, nebo `ingest --from-blob --reset --strategy headings --size 1200` |
+| Chunking (strategie, délka, překryv) | panel *Chunking* → *Přeindexovat všechny dokumenty*, nebo `ingest --from-blob --strategy headings --size 1200` (za provozu po dokumentech; `--reset` smaže index – jen při nekompatibilní změně schématu) |
 | Prompt (tón, jazyk, „nevím“) | stránka /prompty (bez nasazení), nebo výchozí `app/prompts/system.md` a nasadit |
 | Výchozí hodnoty | env proměnné `RAG_CHUNK_STRATEGY` (výchozí `structure_parent`), `RAG_EXPAND_REFS`, `RAG_CHUNK_CHARS`, `RAG_CHUNK_OVERLAP`, `RAG_SEARCH_MODE`, `RAG_TOP_K`, `RAG_VECTOR_K`, `RAG_HISTORY_MESSAGES` |
 | Typ dokumentu | při nahrání (pole ve frontendu, `--doc-type`), nebo název souboru `TYP__nazev.pdf` |
@@ -177,7 +180,9 @@ Bez vyskakovacích oken, jen přesměrování v rámci stránky. Po přihlášen
 ### Entra ID: Admin a Uživatel
 
 - `AUTH_ADMIN`, `AUTH_USER` – seznam hodnot oddělených čárkou, porovnává se s claimy `roles` (app role)
-  a `groups` (object ID skupin) z ID tokenu. Výchozí `Admin` / `Uzivatel` = názvy app rolí.
+  a `groups` (object ID skupin) a `oid` (object ID uživatele) z ID tokenu. Výchozí `Admin` / `Uzivatel` = názvy app rolí.
+  Konkrétního člověka udělá správcem jeho object ID, např. `AUTH_ADMIN="Admin,9f8e...-user-oid"` (Admin má přednost).
+  Log po přihlášení (`AUTH přihlášen ... | roles=[...] groups=[...]`) ukazuje, co token opravdu obsahuje.
   Se skupinami místo app rolí: v app registraci zapnout claim `groups` a dát sem object ID skupin.
 - **Admin** smí všechno. **Uživatel** vidí chat, zdroje a dokumenty, testovací scénáře a výsledky evaluací,
   může spouštět evaluace a porovnávat chunking. **Nesmí** nic, co mění index nebo úložiště: nahrávat a mazat dokumenty,
@@ -233,7 +238,7 @@ Předpoklady: IP notebooku v allowlistu (`./deploy.ps1 … -AllowMyIp`), Python 
 ./rag.ps1 -ResourceGroup rg-lp-rag search "Kdo schvaluje výjimky?" --compare    # úryvky ve všech 4 režimech
 ./rag.ps1 -ResourceGroup rg-lp-rag chunks --blob smernice.docx --strategy headings --size 1200  # náhled chunkingu (originál z úložiště)
 ./rag.ps1 -ResourceGroup rg-lp-rag ingest C:\data --doc-type smernice           # nahrát soubory z lokální složky
-./rag.ps1 -ResourceGroup rg-lp-rag ingest --from-blob --reset --size 1200       # přeindexovat vše z úložiště
+./rag.ps1 -ResourceGroup rg-lp-rag ingest --from-blob --size 1200               # přeindexovat vše z úložiště za provozu (--reset = smazat index)
 ./rag.ps1 -ResourceGroup rg-lp-rag eval --questions C:\data\questions.csv --label baseline   # výsledky v rag-app/eval/results
 ./rag.ps1 -ResourceGroup rg-lp-rag chunks --blob smernice.docx --compare        # všechny strategie chunkingu vedle sebe
 ./rag.ps1 -ResourceGroup rg-lp-rag eval --retrieval-only --label chunk-2000     # jen vyhledávání (hit@k, MRR) – rychlé

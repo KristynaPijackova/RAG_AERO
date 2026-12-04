@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RAG chatbot – hackathon</title>
 <script src="/static/role.js"></script>
+<script src="/static/indexy.js"></script>
 <style>
   /* Vzhled ve stylu chatovacích aplikací: boční panel (dokumenty + nastavení), konverzace v centrovaném
      sloupci, odpovědi asistenta bez bubliny, otázky jako šedá bublina vpravo, zaoblený vstup dole. */
@@ -420,6 +421,7 @@
   <div class="dlg-body settings-grid">
       <section class="set-col" aria-labelledby="hSearch">
         <h3 id="hSearch">Vyhledávání</h3>
+        <div class="field"><label>Hledat v indexech</label><div id="indexPicker"><small>Načítám…</small></div></div>
         <div class="field"><label for="mode">Režim</label>
           <select id="mode">
             <option value="hybrid_semantic">hybrid + semantic</option>
@@ -471,8 +473,9 @@
         <div class="field" title="Co se přidá k úseku před embeddingem: název dokumentu a nadpisy, nebo kontext napsaný modelem (dražší)">
           <label for="enrich">Obohacení</label>
           <select id="enrich"><option value="none">žádné</option><option value="title">název + nadpisy</option><option value="llm">kontext od LLM</option></select></div>
-        <button class="secondary" id="reindex">Přeindexovat všechny dokumenty</button>
-        <p class="hint">Smaže index a znovu zpracuje všechny nahrané dokumenty s těmito parametry. Trvá to podle počtu dokumentů.</p>
+        <div id="reindexTarget"></div>
+        <button class="secondary" id="reindex">Přeindexovat</button>
+        <p class="hint">Znovu zpracuje dokumenty ze zvolených kontejnerů do zvoleného indexu s těmito parametry – za provozu, postupně po dokumentech: každý se nejdřív celý připraví a teprve pak nahradí starou verzi, chat mezitím funguje. Trvá to podle počtu dokumentů.</p>
         <div class="status" id="reindexStatus"></div>
       </section>
   </div>
@@ -575,6 +578,19 @@ function docLetters(citations) {
   return letters;
 }
 
+// Záznam změn je jeden úsek přes celý dokument (pole page = jen první strana se změnou) → rozsah stran
+function pageRange(ps) {
+  const out = []; let a = null, b = null;
+  for (const p of ps) { if (a !== null && p === b + 1) b = p; else { if (a !== null) out.push(a === b ? a : `${a}–${b}`); a = b = p; } }
+  if (a !== null) out.push(a === b ? a : `${a}–${b}`);
+  return out.join(", ");
+}
+function pageText(c) {
+  if (c.card) return "karta dokumentu";
+  if (c.changes) return "přehled změn" + ((c.changes_pages || []).length ? ", str. " + pageRange(c.changes_pages) : " (celý dokument)");
+  return "str. " + c.page;
+}
+
 // Odkazy [1][2][3] / [1, 2] → jeden štítek na dokument: „A · s. 2, 5“ (tooltip: název souboru)
 function citeChips(group, citations) {
   const byN = new Map((citations || []).map(c => [String(c.n), c]));
@@ -583,12 +599,15 @@ function citeChips(group, citations) {
   const letters = docLetters(citations), docs = new Map();
   for (const n of nums) {
     const c = byN.get(n);
-    if (!docs.has(c.source)) docs.set(c.source, { n, pages: [] });
-    if (!docs.get(c.source).pages.includes(c.page)) docs.get(c.source).pages.push(c.page);
+    if (!docs.has(c.source)) docs.set(c.source, { n, pages: [], extra: [] });
+    const d = docs.get(c.source);
+    if (c.changes || c.card) { const t = c.changes ? "změny" : "karta"; if (!d.extra.includes(t)) d.extra.push(t); }
+    else if (!d.pages.includes(c.page)) d.pages.push(c.page);
   }
   for (const d of docs.values()) d.pages.sort((x, y) => x - y);
-  return [...docs].map(([source, d]) => `<span class="cite" data-n="${d.n}" title="${esc(source)} – str. ${d.pages.join(", ")} (kliknutím otevřete v dokumentu)">` +
-    `${letters.get(source)} · s. ${d.pages.join(", ")}</span>`).join(" ");
+  const label = d => [...d.extra, ...(d.pages.length ? ["s. " + d.pages.join(", ")] : [])].join(" · ");
+  return [...docs].map(([source, d]) => `<span class="cite" data-n="${d.n}" title="${esc(source)} – ${esc(label(d))} (kliknutím otevřete v dokumentu)">` +
+    `${letters.get(source)} · ${esc(label(d))}</span>`).join(" ");
 }
 
 function render(text, citations = null) {
@@ -769,23 +788,77 @@ async function loadConfig() {
   } catch {}
 }
 
-$("reindex").addEventListener("click", async () => {
-  if (!confirm("Smazat index a znovu zpracovat všechny dokumenty s novými parametry chunkingu?")) return;
-  const st = $("reindexStatus"); $("reindex").disabled = true;
-  st.className = "status"; st.textContent = "Přeindexovávám…";
+// Přeindexování běží na serveru na pozadí (trvá minuty, ingress by dlouhý požadavek ukončil s 504);
+// stránka se každé 3 s ptá na průběh. Po obnovení stránky se sledování běžící úlohy obnoví.
+let reindexTimer = null;
+function showReindex(job) {
+  const st = $("reindexStatus");
+  const res = job.results || [];
+  const errors = res.filter(r => r.error);
+  if (job.state === "running") {
+    $("reindex").disabled = true;
+    st.className = "status";
+    st.textContent = job.total == null ? "Připravuji přeindexování…"
+      : `Přeindexovávám${job.params?.index ? " do indexu " + job.params.index : ""} ${Math.min(job.done + 1, job.total)}/${job.total}` +
+        (job.current ? `: ${job.current}` : "") +
+        "\nChat funguje dál – hotové dokumenty odpovídají už v nové podobě, ostatní zatím ve staré." +
+        (errors.length ? "\n" + errors.map(r => `✕ ${r.file}: ${r.error}`).join("\n") : "");
+    return true;
+  }
+  $("reindex").disabled = false;
+  if (job.state === "done") {
+    const docs = res.filter(r => !r.orphan), orphans = res.filter(r => r.orphan);
+    const chunks = docs.reduce((n, r) => n + (r.chunks || 0), 0);
+    st.className = "status" + (errors.length ? " err" : "");
+    st.textContent = `Hotovo: ${docs.length - errors.length} dokumentů, ${chunks} částí` +
+      (orphans.length ? "\nOdebráno z indexu (už nejsou v úložišti): " + orphans.map(r => r.file).join(", ") : "") +
+      (errors.length ? "\n" + errors.map(r => `✕ ${r.file}: ${r.error} (v indexu zůstala stará verze)`).join("\n") : "");
+  } else if (job.state === "error") {
+    st.className = "status err"; st.textContent = "Přeindexování selhalo: " + (job.error || "");
+  }
+  return false;
+}
+async function pollReindex(initial) {
+  clearTimeout(reindexTimer);
   try {
-    const res = await api("/api/reindex", { method: "POST", headers: { "Content-Type": "application/json" },
+    const job = initial || await api("/api/reindex");
+    if (showReindex(job)) { reindexTimer = setTimeout(() => pollReindex(), 3000); return; }
+    if (job.state === "done" || job.state === "error") loadDocs();
+  } catch (e) {   // výpadek spojení / restart → zkusit znovu, ať se sledování neztratí
+    $("reindexStatus").className = "status err";
+    $("reindexStatus").textContent = "Nelze zjistit stav přeindexování: " + e.message + " (zkouším znovu…)";
+    reindexTimer = setTimeout(() => pollReindex(), 10000);
+  }
+}
+// Cíl přeindexování: index (i nový) a zdrojové kontejnery – static/indexy.js (jen Admin)
+let REINDEX_TARGET = null;
+async function setupReindexTarget(index) {
+  try { REINDEX_TARGET = await RagIdx.target($("reindexTarget"), { multiContainers: true, initialIndex: index }); }
+  catch (e) { $("reindexTarget").innerHTML = `<p class="hint">${esc(e.message)}</p>`; }
+}
+ME.then(me => { if (me.role === "admin") setupReindexTarget(); });
+$("reindex").addEventListener("click", async () => {
+  const label = REINDEX_TARGET ? REINDEX_TARGET.label() : "výchozí index";
+  if (!confirm(`Znovu zpracovat dokumenty ze zvolených kontejnerů do indexu „${label}“ s těmito parametry chunkingu?\n` +
+               "Běží za provozu, dokument po dokumentu.")) return;
+  const st = $("reindexStatus"); $("reindex").disabled = true;
+  st.className = "status"; st.textContent = "Spouštím přeindexování…";
+  try {
+    const dest = REINDEX_TARGET ? await REINDEX_TARGET.resolve() : {};
+    if (dest.containers && !dest.containers.length) throw new Error("Vyberte aspoň jeden kontejner.");
+    const job = await api("/api/reindex", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ strategy: $("strategy").value, size: +$("size").value || null,
                              overlap: $("overlap").value === "" ? null : +$("overlap").value,
-                             enrich: $("enrich").value }) });
-    const errors = res.filter(r => r.error);
-    const chunks = res.reduce((n, r) => n + (r.chunks || 0), 0);
-    st.className = "status" + (errors.length ? " err" : "");
-    st.textContent = `Hotovo: ${res.length - errors.length} dokumentů, ${chunks} částí` +
-      (errors.length ? "\n" + errors.map(r => `✕ ${r.file}: ${r.error}`).join("\n") : "");
-  } catch (e) { st.className = "status err"; st.textContent = e.message; }
-  $("reindex").disabled = false; loadDocs();
+                             enrich: $("enrich").value, index: dest.index || null,
+                             containers: dest.containers || null }) });
+    if (dest.index) setupReindexTarget(dest.index);         // nově založený index už je v seznamu
+    pollReindex(job);
+  } catch (e) { st.className = "status err"; st.textContent = e.message; $("reindex").disabled = false; }
 });
+// Indexy, ve kterých se hledá (výběr platí pro chat i seznam dokumentů; role.js ho posílá v hlavičce)
+RagIdx.picker($("indexPicker"), () => loadDocs());
+// běží-li přeindexování (spuštěné dřív nebo z jiné záložky), ukázat průběh; běžný uživatel dostane 403 → nic
+api("/api/reindex").then(job => { if (job.state === "running") pollReindex(job); }).catch(() => {});
 
 // --- Hledání v jednom dokumentu („Ptát se dál jen v této směrnici“) ---
 const DEFAULT_PLACEHOLDER = $("q").placeholder;
@@ -866,7 +939,8 @@ function exploreHtml(x) {
     : r.stav === "nic" ? "model: úryvky nesouvisí"
     : `model: ${r.stav === "jiny_objekt" ? "jiná věc než hledaná" : "neúplné"}${r.duvod ? ` (${esc(r.duvod)})` : ""}` +
       (r.added ? ` → +${r.added}` : " → nic dalšího") +
-      (r.documents || []).map(d => ` · ${esc(d.source)}: ${esc(d.how)}${r.hledat ? ` „${esc(r.hledat)}“` : ""}`).join("")).filter(Boolean);
+      (r.documents || []).map(d => ` · ${esc(d.source)}: ${esc(d.how)}${r.hledat ? ` „${esc(r.hledat)}“` : ""}`).join("") +
+      (r.skipped_superseded || []).map(s => ` · ${esc(s)}: přeskočeno (nahrazený předpis)`).join("")).filter(Boolean);
   if (!parts.length) return "";
   return `<div class="qinfo"><b>🧭 Dohledáno okolí${x.added ? ` (+${x.added} úseků)` : ""}</b> · ${parts.join(" · ")}</div>`;
 }
@@ -874,8 +948,14 @@ function queryHtml(q) {
   if (q && q.explore) return queryHtml({ ...q, explore: null }) + exploreHtml(q.explore);
   if (q && q.doc_scan) return docScanHtml(q.doc_scan) + queryHtml({ ...q, doc_scan: null });
   if (!q || !q.method || q.method === "-") return "";
-  if (q.follow_up) return `<div class="qinfo"><b>↪ Navazuje na předchozí otázku</b> · hledáno jako „${esc(q.query)}“` +
-    (q.scoped && q.scoped.length ? ` · přednostně i v ${q.scoped.map(esc).join(", ")}` : "") +
+  if (q.queries && q.queries.length) return `<div class="qinfo"><b>🔀 Hledáno ve ${q.queries.length} formulacích</b> · ` +
+    q.queries.map(v => `„${esc(v)}“`).join(" · ") + `</div>`;
+  const always = String(q.method).startsWith("model (přepis");    // režim „vždy přepsat“
+  const scoped = q.scoped && q.scoped.length ? ` · přednostně i v ${q.scoped.map(esc).join(", ")}` : "";
+  if (always) return q.rewritten
+    ? `<div class="qinfo"><b>✏️ Dotaz přeformulován pro vyhledávání</b> · hledáno jako „${esc(q.query)}“${scoped}</div>`
+    : `<div class="qinfo">Dotaz pro vyhledávání se po přeformulování nezměnil</div>`;
+  if (q.follow_up) return `<div class="qinfo"><b>↪ Navazuje na předchozí otázku</b> · hledáno jako „${esc(q.query)}“` + scoped +
     (q.reason ? ` <span title="${esc(q.method)}">(${esc(q.reason)})</span>` : "") + `</div>`;
   return `<div class="qinfo">Samostatná otázka – hledáno bez kontextu konverzace${q.reason ? ` (${esc(q.reason)})` : ""}</div>`;
 }
@@ -891,7 +971,8 @@ function sourcesHtml(meta) {
   const letters = docLetters(meta.citations), groups = new Map();
   for (const c of meta.citations) { if (!groups.has(c.source)) groups.set(c.source, []); groups.get(c.source).push(c); }
   const sources = [...groups].map(([source, cs]) => {
-    const pages = [...new Set(cs.map(c => c.page))].sort((x, y) => x - y).join(", ");
+    const pages = [...new Set(cs.filter(c => !c.card && !c.changes).map(c => c.page))].sort((x, y) => x - y).join(", ") +
+      (cs.some(c => c.changes) ? (cs.some(c => !c.card && !c.changes) ? " + " : "") + "přehled změn" : "");
     const btn = source === scope ? "" :
       ` <button type="button" class="scope-btn" data-scope="${esc(source)}">🔎 Ptát se dál jen v tomto dokumentu</button>`;
     const view = ` <button type="button" class="view-btn" data-view-doc="${esc(source)}">📄 Otevřít dokument</button>`;
@@ -900,7 +981,7 @@ function sourcesHtml(meta) {
     const badge = v ? ` <span class="vbadge" title="${esc(v.label)}">⚠ ${v.state === "future" ? "zatím neúčinný" : "nahrazeno"}</span>` : "";
     return `<div class="src-doc"><span class="letter">${letters.get(source)}</span><b>${esc(source)}</b>${badge} ` +
       `<small>· ${cs.length} ${cs.length === 1 ? "úryvek" : cs.length < 5 ? "úryvky" : "úryvků"} · str. ${pages}</small>${view}${btn}${retry}</div>` +
-      cs.map(c => `<div class="src" id="src-${c.n}"><b>[${c.n}]</b> strana ${c.page}` +
+      cs.map(c => `<div class="src" id="src-${c.n}"><b>[${c.n}]</b> ${esc(pageText(c))}` +
         (c.score != null ? ` · skóre ${(+c.score).toFixed(3)}` : "") +
         (c.llm_score != null ? ` · LLM ${c.llm_score}/3` : "") +
         (c.explore ? ` · <i>dohledáno: ${esc(c.explore)}</i>` : "") +
@@ -970,7 +1051,7 @@ function usedCites(msg) {
 }
 function citeLine(c) {
   const name = c.title || c.source, code = c.code && !String(name).includes(c.code) ? c.code + " – " : "";
-  const extra = [c.source && c.source !== name ? "soubor " + c.source : "", c.page && !c.card ? "str. " + c.page : "",
+  const extra = [c.source && c.source !== name ? "soubor " + c.source : "", c.card ? "" : c.changes ? pageText(c) : c.page ? "str. " + c.page : "",
                  c.validity?.label ? "⚠ " + c.validity.label : ""].filter(Boolean).join(", ");
   return `[${c.n}] ${code}${name}${extra ? ` (${extra})` : ""}`;
 }

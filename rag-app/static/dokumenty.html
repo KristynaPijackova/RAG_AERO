@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dokumenty – RAG chatbot</title>
 <script src="/static/role.js"></script>
+<script src="/static/indexy.js"></script>
 <style>
   /* Správa dokumentů: nahrání (s nastavením chunkingu) a seznam dokumentů v indexu. Stejný vzhled jako chat. */
   :root {
@@ -128,6 +129,8 @@
       <div class="field"><label for="uploadType">Typ dokumentu (volitelné)</label>
         <input type="text" id="uploadType" placeholder="např. smernice, navod, provozni-rad"></div>
     </div>
+    <div class="grid" id="uploadTarget"><span class="hint">Načítám indexy…</span></div>
+    <p class="hint">Originál se uloží do zvoleného kontejneru a dokument se zaindexuje do zvoleného indexu.</p>
     <details class="opts">
       <summary>Chunking: <span id="chunkSummary">načítám…</span></summary>
       <div class="grid">
@@ -143,6 +146,11 @@
         jde na stránce <a href="/chunking">Porovnat chunking</a>.</p>
     </details>
     <ul class="queue" id="queue"></ul>
+  </section>
+
+  <section class="card admin-only" aria-labelledby="hIdx">
+    <h2 id="hIdx">Indexy a kontejnery</h2>
+    <div id="indexManager"><span class="hint">Načítám…</span></div>
   </section>
 
   <section class="card sync admin-only" aria-labelledby="hSync">
@@ -234,7 +242,22 @@ async function loadConfig() {
 }
 
 // --- Nahrávání: soubor po souboru, ať je vidět průběh ---
+let TARGET = null;
+async function setupTarget(initial = {}) {
+  try {
+    TARGET = await RagIdx.target($("uploadTarget"), { initialIndex: initial.index, initialContainer: initial.container });
+  } catch (e) { $("uploadTarget").innerHTML = `<span class="hint" style="color:var(--error)">${esc(e.message)}</span>`; }
+}
+ME.then(me => { if (me.role === "admin") { setupTarget(); RagIdx.manager($("indexManager")); } });
+
 async function upload(files) {
+  let dest = {};
+  if (TARGET) {
+    try { dest = await TARGET.resolve(); }
+    catch (e) { alert(e.message); return; }
+    await setupTarget({ index: dest.index, container: dest.containers[0] });   // nově založené už jsou v seznamu
+    RagIdx.manager($("indexManager"));
+  }
   for (const f of files) {
     const li = document.createElement("li");
     li.innerHTML = `<span class="n">${esc(f.name)}</span><span class="s"><span class="spin"></span>zpracovávám (extrakce, embeddingy, indexace)…</span>`;
@@ -245,10 +268,13 @@ async function upload(files) {
     fd.append("strategy", $("strategy").value); fd.append("enrich", $("enrich").value);
     if ($("size").value) fd.append("size", $("size").value);
     if ($("overlap").value !== "") fd.append("overlap", $("overlap").value);
+    if (dest.index) fd.append("index", dest.index);
+    if (dest.containers?.[0]) fd.append("container", dest.containers[0]);
     try {
       const [r] = await api("/api/upload", { method: "POST", body: fd });
       if (r.error) throw new Error(r.error);
-      li.className = "ok"; li.querySelector(".s").textContent = `✓ ${r.chunks} ${r.chunks === 1 ? "úsek" : r.chunks >= 2 && r.chunks <= 4 ? "úseky" : "úseků"}`;
+      li.className = "ok"; li.querySelector(".s").textContent = `✓ ${r.chunks} ${r.chunks === 1 ? "úsek" : r.chunks >= 2 && r.chunks <= 4 ? "úseky" : "úseků"}` +
+        (r.index ? ` → ${r.index}` : "");
     } catch (e) { li.className = "err"; li.querySelector(".s").textContent = "✕ " + e.message; }
     loadDocs();
   }
