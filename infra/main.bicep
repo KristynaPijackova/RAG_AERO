@@ -50,8 +50,16 @@ param embeddingModelVersion string = '1'
 @allowed([ 'Standard', 'DataZoneStandard' ])
 param embeddingDeploymentType string = 'Standard'
 param embeddingCapacity int = 50
+@description('Hodnoticí model evaluace (a malý model pro přeformulování otázek). Prázdné = nenasazovat.')
+param judgeModelName string = 'gpt-5-mini'
+param judgeModelVersion string = '2025-08-07'
+@allowed([ 'Standard', 'DataZoneStandard' ])
+param judgeDeploymentType string = 'DataZoneStandard'
+param judgeCapacity int = 100
 
 // --- Aplikace ---
+@description('Container Apps Job pro evaluaci (dlouhé běhy mimo webovou aplikaci). false = evaluace běží ve vlákně aplikace.')
+param deployEvalJob bool = true
 param webImage string = 'mcr.microsoft.com/k8se/quickstart:latest'
 param webTargetPort int = 80
 param deployApi bool = false
@@ -152,6 +160,10 @@ module ai 'modules/ai.bicep' = {
     embeddingModelVersion: embeddingModelVersion
     embeddingDeploymentType: embeddingDeploymentType
     embeddingCapacity: embeddingCapacity
+    judgeModelName: judgeModelName
+    judgeModelVersion: judgeModelVersion
+    judgeDeploymentType: judgeDeploymentType
+    judgeCapacity: judgeCapacity
   }
 }
 
@@ -206,6 +218,8 @@ module app 'modules/app.bicep' = {
     openaiEndpoint: ai.outputs.openaiEndpoint
     chatDeploymentName: ai.outputs.chatDeploymentName
     embeddingDeploymentName: ai.outputs.embeddingDeploymentName
+    judgeDeploymentName: ai.outputs.judgeDeploymentName
+    deployEvalJob: deployEvalJob
     searchEndpoint: ai.outputs.searchEndpoint
     storageBlobEndpoint: ai.outputs.storageBlobEndpoint
     keyVaultUri: ai.outputs.keyVaultUri
@@ -245,4 +259,5 @@ output searchEndpoint string = ai.outputs.searchEndpoint
 output storageName string = ai.outputs.storageName
 output keyVaultName string = ai.outputs.keyVaultName
 output docAiEndpoint string = deployDocAi ? docai!.outputs.endpoint : ''
+output evalJobName string = app.outputs.evalJobName
 output cosmosEndpoint string = deployCosmos ? cosmos!.outputs.endpoint : ''

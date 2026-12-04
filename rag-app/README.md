@@ -266,6 +266,8 @@ vypíše `Skóre X / N` a porovná s minulým během. CSV s výsledky se otevře
 ## Lokální spuštění
 
 Chunking jde zkoušet bez Azure: `python -m scripts.chunks soubor.docx --strategy headings`.
+Aplikace z notebooku: zkopírujte `.env.example` jako `.env`, doplňte endpointy a spusťte
+`python -m uvicorn app.main:app --reload --port 8000 --env-file .env` (služby musí mít vaši IP v allowlistu).
 Celá aplikace lokálně jen UI (Azure služby jsou zvenku nedostupné):
 
 ```powershell
@@ -281,6 +283,9 @@ az containerapp logs show -n ca-lp-rag-web -g rg-lp-rag --follow
 
 ## Konfigurace (env proměnné, nastavuje je Bicep)
 
+Přehled všech proměnných s výchozími hodnotami je v [`.env.example`](.env.example).
 `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_CHAT_DEPLOYMENT`, `AZURE_OPENAI_EMBEDDING_DEPLOYMENT`,
 `AZURE_SEARCH_ENDPOINT`, `AZURE_STORAGE_BLOB_ENDPOINT`, `AZURE_CLIENT_ID` (managed identita),
 volitelně `AZURE_SEARCH_INDEX` (výchozí `docs`) a parametry `RAG_*` výše.
+Bicep nastavuje i `AZURE_OPENAI_JUDGE_DEPLOYMENT` (hodnoticí model `gpt-5-mini`) a `RAG_EVAL_JOB_ID`
+(Container Apps Job `caj-<prefix>-eval` pro evaluaci, `deployEvalJob`); image jobu přepíná i `deploy-app.ps1`.

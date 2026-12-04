@@ -42,6 +42,13 @@ param embeddingModelVersion string = '1'
 param embeddingDeploymentType string = 'Standard'
 param embeddingCapacity int = 50
 
+@description('Hodnoticí model evaluace; zároveň malý model pro přeformulování otázek a návrhy navazujících otázek. Prázdné = nenasazovat (použije se chat model).')
+param judgeModelName string = 'gpt-5-mini'
+param judgeModelVersion string = '2025-08-07'
+@allowed([ 'Standard', 'DataZoneStandard' ])
+param judgeDeploymentType string = 'DataZoneStandard'
+param judgeCapacity int = 100
+
 var suffix = take(uniqueString(resourceGroup().id), 6)
 var cleanPrefix = toLower(replace(prefix, '-', ''))
 
@@ -103,6 +110,25 @@ resource embeddingDeployment 'Microsoft.CognitiveServices/accounts/deployments@2
       name: embeddingModelName
       version: embeddingModelVersion
     }
+  }
+}
+
+resource judgeDeployment 'Microsoft.CognitiveServices/accounts/deployments@2024-10-01' = if (!empty(judgeModelName)) {
+  parent: openai
+  name: empty(judgeModelName) ? 'none' : judgeModelName
+  dependsOn: [ embeddingDeployment ]
+  sku: {
+    name: judgeDeploymentType
+    capacity: judgeCapacity
+  }
+  properties: {
+    model: {
+      format: 'OpenAI'
+      name: judgeModelName
+      version: judgeModelVersion
+    }
+    raiPolicyName: 'Microsoft.DefaultV2'
+    versionUpgradeOption: 'OnceNewDefaultVersionAvailable'
   }
 }
 
@@ -346,6 +372,7 @@ output openaiEndpoint string = 'https://${openai.properties.customSubDomainName}
 output openaiName string = openai.name
 output chatDeploymentName string = chatDeployment.name
 output embeddingDeploymentName string = embeddingDeployment.name
+output judgeDeploymentName string = empty(judgeModelName) ? '' : judgeDeployment.name
 output searchEndpoint string = 'https://${search.name}.search.windows.net'
 output searchName string = search.name
 output storageBlobEndpoint string = storage.properties.primaryEndpoints.blob

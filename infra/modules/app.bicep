@@ -33,6 +33,10 @@ param keyVaultUri string
 param cosmosEndpoint string = ''
 @description('Foundry/AIServices endpoint pro Document Intelligence a Content Understanding (prázdné = bez nich)')
 param docIntelEndpoint string = ''
+@description('Deployment hodnoticího modelu (AZURE_OPENAI_JUDGE_DEPLOYMENT). Prázdné = hodnotí chat model.')
+param judgeDeploymentName string = ''
+@description('Container Apps Job pro evaluaci (RAG_EVAL_JOB_ID). false = evaluace běží ve vlákně webové aplikace.')
+param deployEvalJob bool = true
 
 @description('Image webu. Napoprvé placeholder z MCR (ACR je zatím prázdné), pak <acr>.azurecr.io/web:tag')
 param webImage string = 'mcr.microsoft.com/k8se/quickstart:latest'
@@ -228,6 +232,7 @@ var commonEnv = [
   { name: 'AZURE_COSMOS_ENDPOINT', value: cosmosEndpoint }
   { name: 'AZURE_DOCINTEL_ENDPOINT', value: docIntelEndpoint }
   { name: 'AZURE_CU_ENDPOINT', value: docIntelEndpoint }
+  { name: 'AZURE_OPENAI_JUDGE_DEPLOYMENT', value: judgeDeploymentName }
 ]
 
 var ipRules = [for (cidr, i) in allowedIpRanges: {
@@ -272,11 +277,69 @@ resource web 'Microsoft.App/containerApps@2024-03-01' = {
           name: 'web'
           image: webImage
           resources: { cpu: json('0.5'), memory: '1Gi' }
-          env: concat(commonEnv, authEnv, spEnv, deployApi ? [ { name: 'API_BASE_URL', value: 'http://ca-${prefix}-api' } ] : [])
+          env: concat(commonEnv, authEnv, spEnv, evalEnv, deployApi ? [ { name: 'API_BASE_URL', value: 'http://ca-${prefix}-api' } ] : [])
         }
       ]
       scale: { minReplicas: 1, maxReplicas: 3 }
     }
+  }
+}
+
+// --- Evaluace jako Container Apps Job ---------------------------------------------
+// Web zapíše běh do Blob Storage a spustí job (RAG_EVAL_JOB_ID); job zpracuje frontu (python -m eval.scenarios --queue).
+// Stejná image a identita jako web; image přepíná i deploy-app.ps1 / pipeline. Job nemá ingress ani secrety.
+var evalJobName = 'caj-${prefix}-eval'
+var evalEnv = deployEvalJob
+  ? [ { name: 'RAG_EVAL_JOB_ID', value: resourceId('Microsoft.App/jobs', evalJobName) } ]
+  : []
+
+resource evalJob 'Microsoft.App/jobs@2024-03-01' = if (deployEvalJob) {
+  name: evalJobName
+  location: location
+  tags: tags
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: { '${appIdentityId}': {} }
+  }
+  dependsOn: [ raAcr, peAcr ]
+  properties: {
+    environmentId: cae.id
+    workloadProfileName: 'Consumption'
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 7200
+      replicaRetryLimit: 0
+      manualTriggerConfig: { parallelism: 1, replicaCompletionCount: 1 }
+      registries: [
+        {
+          server: acr.properties.loginServer
+          identity: appIdentityId
+        }
+      ]
+    }
+    template: {
+      containers: [
+        {
+          name: 'eval'
+          image: webImage
+          command: [ 'python', '-m', 'eval.scenarios', '--queue' ]
+          resources: { cpu: json('0.5'), memory: '1Gi' }
+          env: commonEnv
+        }
+      ]
+    }
+  }
+}
+
+// Web smí job jen spustit a číst jeho běhy (Container Apps Jobs Operator), nic víc.
+var jobsOperator = 'b9a307c4-5aa3-4b52-ba60-2b17c136cd7b'
+resource raEvalJob 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (deployEvalJob) {
+  name: guid(resourceId('Microsoft.App/jobs', evalJobName), appPrincipalId, jobsOperator)
+  scope: evalJob
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', jobsOperator)
+    principalId: appPrincipalId
+    principalType: 'ServicePrincipal'
   }
 }
 
@@ -337,3 +400,4 @@ output acrLoginServer string = acr.properties.loginServer
 output environmentName string = cae.name
 output webAppName string = web.name
 output webFqdn string = web.properties.configuration.ingress.fqdn
+output evalJobName string = deployEvalJob ? evalJob.name : ''
