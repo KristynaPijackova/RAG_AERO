@@ -30,6 +30,22 @@ def cited_numbers(answer: str) -> set[int]:
     return out
 
 
+def _page_text(c: dict) -> str:
+    """Strana u citace; záznam změn (jeden úsek přes celý dokument) → rozsah stran se změnami."""
+    if c.get("card"):
+        return ""
+    if c.get("changes"):
+        ps, parts = sorted({int(p) for p in c.get("changes_pages") or []}), []
+        for p in ps:
+            if parts and p == parts[-1][1] + 1:
+                parts[-1][1] = p
+            else:
+                parts.append([p, p])
+        rng = ", ".join(str(a) if a == b else f"{a}–{b}" for a, b in parts)
+        return "přehled změn" + (f", str. {rng}" if rng else " (celý dokument)")
+    return f"strana {c['page']}" if c.get("page") else ""
+
+
 def used_citations(answer: str, citations: list[dict]) -> list[dict]:
     """Jen úryvky, na které odpověď odkazuje [n]; když neodkazuje na žádný, všechny."""
     nums = cited_numbers(answer)
@@ -87,7 +103,7 @@ def answer_docx(question: str, answer: str, citations: list[dict] | None = None,
             code = f"{c['code']} – " if c.get("code") and c.get("code") not in name else ""
             p.add_run(f"{code}{name}")
             details = [f"soubor {c['source']}" if c.get("source") and c.get("source") != name else "",
-                       f"strana {c['page']}" if c.get("page") and not c.get("card") else ""]
+                       _page_text(c)]
             if (v := c.get("validity")) and v.get("label"):
                 details.append(f"⚠ {v['label']}")
             if extra := ", ".join(d for d in details if d):

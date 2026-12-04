@@ -94,10 +94,12 @@ def _stamp(source: str, etag: str) -> int:
     return len(ids)
 
 
-def plan() -> dict:
-    """Porovná úložiště s indexem a vrátí, co by se udělalo (nic nemění)."""
+def plan(containers: list[str] | None = None) -> dict:
+    """Porovná úložiště (kontejnery indexu) s indexem a vrátí, co by se udělalo (nic nemění)."""
     from .chunking import SUPPORTED
-    blobs = {b["name"]: b for b in az.list_blob_items() if Path(b["name"]).suffix.lower() in SUPPORTED}
+    blobs = {az.make_source(c, b["name"]): b for c in (containers or [az.BLOB_CONTAINER])
+             for b in az.list_blob_items(container=c)
+             if Path(b["name"]).suffix.lower() in SUPPORTED and not b["name"].startswith("_")}
     indexed = indexed_versions()
     failed = _load_failed()
     add, update, adopt, unchanged, skipped = [], [], [], [], []
@@ -118,11 +120,36 @@ def plan() -> dict:
             "skipped": skipped, "failed": failed, "blobs": blobs}
 
 
-def sync(dry_run: bool = False) -> dict:
-    """Srovná index s Blob Storage. Vrací přehled (a při dry_run jen plán)."""
+def sync(dry_run: bool = False, index: str | None = None) -> dict:
+    """Srovná indexy s Blob Storage – každý index s kontejnery, ze kterých je naplněný (app/indexy.py).
+    `index` = jen jeden index. Vrací přehled (a při dry_run jen plán): seznamy add/update/… za všechny indexy
+    (u jiného než výchozího indexu s předponou „index: “) a rozpad `by_index`."""
+    from . import indexy
+    t0 = time.time()
+    names = [index] if index else indexy.names()
+    reports = {}
+    for name in names:
+        info = indexy.get(name) or {}
+        with az.use_write_index(name):
+            reports[name] = _sync_one(dry_run, info.get("containers") or [az.BLOB_CONTAINER])
+    default = indexy.default_name()
+    out: dict = {"dry_run": dry_run, "unchanged": 0, "errors": [], "skipped_reasons": {}, "by_index": reports}
+    for name, r in reports.items():
+        pre = "" if name == default else f"{name}: "
+        for k in ("add", "update", "delete", "adopt", "skipped"):
+            out.setdefault(k, []).extend(pre + n for n in r.get(k, []))
+        out["unchanged"] += r.get("unchanged", 0)
+        out["errors"] += [{**e, "index": name} for e in r.get("errors", [])]
+        out["skipped_reasons"].update({pre + n: v for n, v in r.get("skipped_reasons", {}).items()})
+    if not dry_run:
+        out["seconds"] = round(time.time() - t0, 1)
+    return out
+
+
+def _sync_one(dry_run: bool, containers: list[str]) -> dict:
     from . import rag
     t0 = time.time()
-    p = plan()
+    p = plan(containers)
     report = {k: p[k] for k in ("add", "update", "delete", "adopt", "skipped")} | {
         "unchanged": len(p["unchanged"]), "dry_run": dry_run, "errors": []}
     report["skipped_reasons"] = {n: p["failed"][n].get("error", "") for n in p["skipped"]}
@@ -155,5 +182,5 @@ def sync(dry_run: bool = False) -> dict:
     if failed != before:
         _save_failed(failed)
     report["seconds"] = round(time.time() - t0, 1)
-    log.info("SYNC %s", json.dumps({k: (len(v) if isinstance(v, list) else v) for k, v in report.items()}, ensure_ascii=False))
+    log.info("SYNC %s %s", az.write_index(), json.dumps({k: (len(v) if isinstance(v, list) else v) for k, v in report.items()}, ensure_ascii=False))
     return report

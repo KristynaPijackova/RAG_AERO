@@ -80,6 +80,13 @@ ENRICH_MODES = ("none", "title", "llm")
 ENRICH = os.getenv("RAG_ENRICH", "title")
 ENRICH_MAX_CHUNKS = _int("RAG_ENRICH_MAX_CHUNKS", 300)
 
+# --- Zápis do indexu za provozu (rag.ingest / rag.reindex_all) ---------------------
+# Dokument se nejdřív celý připraví (úseky + embeddingy) a pak se vymění najednou: nové úseky (stejná id
+# se přepíšou na místě) i smazání starých jedním požadavkem (rag._write_document). Přeindexování jde
+# dokument po dokumentu, index se nemaže; RAG_REINDEX_PAUSE = pauza (s) mezi dokumenty,
+# aby přeindexování nebralo kapacitu AI Search / OpenAI uživatelům.
+REINDEX_PAUSE = max(0.0, _float("RAG_REINDEX_PAUSE", 0.5))
+
 # --- Metadata z úvodní strany (karta dokumentu, app/doc_meta.py) ------------------
 # none  – nic | rules – regulární výrazy („Číslo směrnice:“, „Garant:“, „Účinnost“, „Účel“…), zdarma
 # llm   – chat model vyplní kartu (číslo, název, o čem dokument je, rozsah, garant, účinnost, klíčová slova);

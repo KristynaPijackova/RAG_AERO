@@ -13,11 +13,13 @@ Režimy (env AUTH_MODE):
             SESSION_HOURS      – jak dlouho platí přihlášení (výchozí 8 h), pak se přihlásí znovu (většinou bez hesla, SSO)
           Po přihlášení si aplikace uloží do podepsané cookie (HttpOnly, Secure, SameSite=Lax) jen object ID,
           jméno a roli – žádné tokeny. Cookie nejde změnit bez znalosti klíče.
-          Role se určí z claimů `roles` (app role) a `groups` (object ID skupin) v ID tokenu:
+          Role se určí z claimů `roles` (app role), `groups` (object ID skupin) a `oid` (object ID uživatele)
+          v ID tokenu:
             AUTH_ADMIN – hodnoty pro roli Admin   (výchozí "Admin")
             AUTH_USER  – hodnoty pro roli Uživatel (výchozí "Uzivatel")
-          Obojí je seznam oddělený čárkami a může obsahovat názvy app rolí i object ID skupin, např.
-          AUTH_ADMIN="Admin,1b2c...-group-id". Kdo nemá ani jednu roli, dostane 403.
+          Obojí je seznam oddělený čárkami a může obsahovat názvy app rolí, object ID skupin i object ID
+          konkrétních uživatelů, např. AUTH_ADMIN="Admin,1b2c...-group-id,9f8e...-user-oid".
+          Admin má přednost před Uživatelem. Kdo nemá ani jednu roli, dostane 403.
           Změna role se projeví po novém přihlášení (/auth/logout).
   basic – jedno společné jméno a heslo (APP_USER / APP_PASSWORD), všichni jsou Admin. Původní chování.
   off   – bez přihlášení (lokální vývoj), všichni jsou Admin.
@@ -88,8 +90,8 @@ if MODE == "entra":
     log.info("AUTH entra (MSAL): tenant %s, client %s, Admin=%s, Uživatel=%s",
              SSO_TENANT_ID, SSO_CLIENT_ID, sorted(ADMIN_VALUES), sorted(USER_VALUES))
 
-# Typy claimů, ve kterých hledáme role a skupiny
-_ROLE_CLAIMS = ("roles", "groups")
+# Typy claimů, ve kterých hledáme role, skupiny a object ID uživatele (oid)
+_ROLE_CLAIMS = ("roles", "groups", "oid")
 
 
 # --- Basic --------------------------------------------------------------------------
@@ -232,8 +234,10 @@ def callback(request: Request):
     claims = result["id_token_claims"]
     oid = str(claims.get("oid") or "").strip().lower()
     name = claims.get("preferred_username") or claims.get("upn") or claims.get("email") or claims.get("name") or oid
-    user = {"oid": oid, "name": name, "role": entra_role(claims), "iat": int(time.time())}
-    log.info("AUTH přihlášen %s (%s) role %s", name, oid, user["role"])
+    user = {"oid": oid, "name": name, "role": entra_role(claims), "iat": int(time.time()),
+            "grants": _grant_claims(claims)}
+    log.info("AUTH přihlášen %s (%s) role %s | roles=%s groups=%s", name, oid, user["role"],
+             claims.get("roles") or [], claims.get("groups") or [])
     response = RedirectResponse(pending.get("next") or "/", status_code=302)
     response.delete_cookie(LOGIN_COOKIE, path="/")
     _store(response, request, SESSION_COOKIE, user, int(SESSION_HOURS * 3600))
@@ -275,6 +279,36 @@ def user_id(request: Request) -> str | None:
 def role(request: Request) -> str | None:
     """Role nastavená middlewarem (main.auth_middleware)."""
     return getattr(request.state, "role", None)
+
+
+MAX_GRANTS = 60      # cookie má limit ~4 kB; víc skupin → přístup k indexům raději přes app role
+
+
+def _grant_claims(claims: dict) -> list[str]:
+    """App role a skupiny z ID tokenu – podle nich se rozhoduje o přístupu k dalším indexům (app/indexy.py)."""
+    vals: list[str] = []
+    for name in ("roles", "groups"):
+        v = claims.get(name) or []
+        vals += [str(x).strip().lower() for x in (v if isinstance(v, list) else [v]) if str(x).strip()]
+    vals = list(dict.fromkeys(vals))
+    if len(vals) > MAX_GRANTS:
+        log.warning("AUTH %d rolí/skupin – pro přístup k indexům se použije prvních %d (použijte app role)",
+                    len(vals), MAX_GRANTS)
+    return vals[:MAX_GRANTS]
+
+
+def grants(request: Request) -> set[str]:
+    """Hodnoty, podle kterých se povoluje přístup k indexům: app role, skupiny, object ID a UPN uživatele."""
+    u = _user(request)
+    out = {str(g).lower() for g in u.get("grants") or []}
+    for k in ("oid", "name"):
+        if u.get(k):
+            out.add(str(u[k]).strip().lower())
+    return out
+
+
+def is_admin(request: Request) -> bool:
+    return role(request) == ADMIN
 
 
 def require_admin(request: Request) -> None:

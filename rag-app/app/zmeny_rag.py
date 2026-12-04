@@ -56,6 +56,9 @@ ROUTE = _on("RAG_CHANGES_ROUTE")              # cesta B pro otázky na změny
 AUTODETECT = _on("RAG_CHANGES_AUTODETECT")    # detekce změn při indexaci → koncept kontroly
 UNVERIFIED = _on("RAG_CHANGES_UNVERIFIED")    # neschválené (automaticky nalezené) změny do indexu se štítkem
 MAX_ITEMS_IN_TEXT = 120
+# Kolik tokenů záznamu změn smí dostat model (v indexu zůstává celý; zkrácení viz trim_for_context):
+CONTEXT_TOKENS = int(os.getenv("RAG_CHANGES_CONTEXT_TOKENS", "6000"))          # otázka na změny (cesta B), dělí se mezi dokumenty
+CONTEXT_TOKENS_OTHER = int(os.getenv("RAG_CHANGES_CONTEXT_TOKENS_OTHER", "1500"))  # záznam našlo běžné vyhledávání
 KIND_LABELS = {"zmena": "Změněno", "nove": "Nové", "zruseno": "Zrušeno"}
 FIELDS = ("id,title,source,page,chunk,content,doc_type,date,context,parent,doc_code,doc_owner,valid_from,is_card,"
           "is_changes,changes_approved_at,changes_verified")
@@ -128,9 +131,89 @@ def changes_text(review: dict, title: str, code: str | None, meta: dict) -> str:
     return "\n".join(lines)
 
 
+_CTX_RE = re.compile(r" \(v kontextu: (.*?)\)(?= – pozn\.:|$)")
+_ITEM_STOP = {"zmena", "zmeny", "zmenilo", "zmenil", "zmenila", "zmenily", "zmenen", "novinky", "nove", "noveho",
+              "dokument", "dokumentu", "predpis", "predpisu", "smernice", "smernici", "verze", "oproti", "predchozi",
+              "jake", "ktere", "ktera", "ktery", "byly", "bylo", "jsou", "tomto", "teto", "tento", "v", "se"}
+
+
+def _terms(question: str) -> set[str]:
+    """Slova otázky (bez diakritiky, prvních 5 znaků jako hrubý kmen) pro výběr souvisejících změn."""
+    return {w[:5] for w in re.findall(r"\w+", _fold(question or "")) if len(w) >= 4 and w not in _ITEM_STOP}
+
+
+def context_budget(hit: dict) -> int:
+    """Rozpočet tokenů pro záznam změn v kontextu modelu (cesta B si ho nastaví v route)."""
+    return int(hit.get("@changes_budget") or CONTEXT_TOKENS_OTHER)
+
+
+def trim_for_context(text: str, question: str | None, max_tokens: int) -> str:
+    """Zkrátí záznam změn pro model na `max_tokens`. Hlavička a shrnutí zůstanou, kontext položek se zkrátí
+    a z položek se přednostně vezmou ty, které souvisejí s otázkou (jinak první v pořadí). Model dostane
+    poznámku, že seznam je neúplný. Celý záznam zůstává v indexu i v panelu zdrojů."""
+    from . import tokens
+    if max_tokens <= 0 or tokens.count(text) <= max_tokens:
+        return text
+    lines = text.split("\n")
+    items = [(n, l) for n, l in enumerate(lines) if l.startswith("- [")]
+    fixed = [l for l in lines if not l.startswith("- [") and not l.startswith("… a dalších")]
+    m = re.search(r"Seznam změn \((\d+)\)", text)
+    total = int(m.group(1)) if m else len(items)
+    # 1) kontext u položek zkrátit na 150 znaků (bývá to většina délky)
+    items = [(n, _CTX_RE.sub(lambda mm: f" (v kontextu: {mm.group(1)[:150]}…)" if len(mm.group(1)) > 150
+                             else mm.group(0), l)) for n, l in items]
+    # 2) pořadí výběru: položky se slovy z otázky dřív, jinak podle pořadí v dokumentu
+    terms = _terms(question or "")
+    def score(l: str) -> int:
+        f = _fold(l)
+        return sum(1 for t in terms if t in f)
+    ranked = sorted(items, key=lambda it: (-score(it[1]), it[0])) if terms else items
+    budget = max_tokens - tokens.count("\n".join(fixed)) - 80          # rezerva na závěrečnou poznámku
+    chosen, used = [], 0
+    for n, l in ranked:
+        t = tokens.count(l) + 1
+        if used + t > budget:
+            continue
+        chosen.append((n, l))
+        used += t
+    chosen.sort()
+    by_question = bool(terms) and any(score(l) for _, l in chosen)
+    note = (f"… ZKRÁCENO: v úryvku je {len(chosen)} z {total} změn" +
+            (" (přednostně ty, které souvisejí s otázkou)" if by_question else " (první v pořadí dokumentu)") +
+            ". Úplný seznam je v aplikaci na stránce Změny v předpisu – v odpovědi uveď, že seznam není úplný.")
+    head_end = next((i for i, l in enumerate(fixed) if l.startswith("Seznam změn")), len(fixed) - 1) + 1
+    return "\n".join(fixed[:head_end] + [l for _, l in chosen] + fixed[head_end:] + [note])
+
+
+# Embedding model bere nejvýš 8192 tokenů na vstup (jinak HTTP 400). Záznam změn s desítkami položek
+# (i s kontextem) je delší – do indexu jde celý text, vektor se počítá jen z jeho začátku
+# (nadpis + první změny stačí, aby se záznam našel na otázky typu „co se změnilo v …“).
+EMBED_MAX_TOKENS = 7500
+
+
+def _for_embedding(text: str) -> str:
+    from . import tokens
+    if not tokens.exact():                               # bez tiktoken odhad – čeština má i ~2 znaky/token
+        return text[:EMBED_MAX_TOKENS * 2]
+    if tokens.count(text) <= EMBED_MAX_TOKENS:
+        return text
+    return tokens.split(text, EMBED_MAX_TOKENS, 0)[0]
+
+
 def index_review(review: dict, data_sha: str | None = None) -> dict:
-    """Zapíše záznam změn schválené kontroly do indexu. Vrací {"indexed": bool, "reason": str}.
+    """Zapíše záznam změn schválené kontroly do indexu (do všech indexů, kam dokument patří – app/indexy.py).
+    Vrací {"indexed": bool, "reason": str}.
     `data_sha` = otisk právě indexovaného souboru (z rag.ingest); jinak se ověří proti originálu v úložišti."""
+    from . import indexy
+    res = indexy.per_source(review["document"], lambda: _index_review_one(review, data_sha))
+    for _, r in res:
+        if isinstance(r, Exception):
+            raise r
+    ok = [r for _, r in res if r.get("indexed")]
+    return ok[0] if ok else res[0][1]
+
+
+def _index_review_one(review: dict, data_sha: str | None = None) -> dict:
     from . import rag
     source = review["document"]
     verified = review.get("status") == "schvaleno"
@@ -165,7 +248,7 @@ def index_review(review: dict, data_sha: str | None = None) -> dict:
     context = f"Změny a novinky v předpisu {title}" + (f" ({base['doc_code']})" if base.get("doc_code") else "") + \
               " – co se změnilo oproti předchozí verzi" + ("" if verified else " (neověřeno)")
     pages = sorted({i["page"] for i in review.get("items") or [] if i.get("accepted") and i.get("page")})
-    vector = az.embed([f"{context}\n{text}"])[0]
+    vector = az.embed([_for_embedding(f"{context}\n{text}")])[0]
     approved = (review.get("approved_at") or None) if verified else None
     if approved and not approved.endswith("Z") and "+" not in approved[10:]:
         approved += "Z"
@@ -199,12 +282,14 @@ def in_index(source: str) -> bool:
 
 
 def remove(source: str) -> None:
-    from . import rag
-    try:
+    from . import indexy, rag
+
+    def one():
         if az.index_exists():
             az.index_documents([{"@search.action": "delete", "id": rag._doc_key(source, CHANGES_CHUNK)}])
-    except Exception as e:
-        log.warning("ZMENY: odebrání záznamu změn %s z indexu: %s", source, e)
+    for idx, r in indexy.per_source(source, one):
+        if isinstance(r, Exception):
+            log.warning("ZMENY: odebrání záznamu změn %s z indexu %s: %s", source, idx, r)
 
 
 def sync_review(review: dict | None, source: str | None = None) -> dict:
@@ -220,8 +305,9 @@ def sync_review(review: dict | None, source: str | None = None) -> dict:
         return {"indexed": False, "reason": f"chyba indexu: {e}"}
 
 
-def on_ingest(source: str, data: bytes, data_sha: str | None = None) -> None:
-    """Volá rag.ingest po zaindexování dokumentu.
+def on_ingest(source: str, data: bytes, data_sha: str | None = None) -> bool:
+    """Volá rag.ingest po zaindexování dokumentu. Vrací True, když zapsal záznam změn této verze do indexu
+    (jinak rag.ingest smaže záznam změn předchozí verze, pokud v indexu zůstal).
     - kontrola této verze existuje → záznam změn zpět do indexu (ověřený / neověřený),
     - jiná verze nebo žádná kontrola → nová detekce (RAG_CHANGES_AUTODETECT) a neověřený záznam,
     - rozpracovaná kontrola nahrané verze (ještě není v úložišti) → nechat být."""
@@ -235,19 +321,22 @@ def on_ingest(source: str, data: bytes, data_sha: str | None = None) -> None:
                 r = index_review(review, sha)
                 if not r["indexed"]:
                     log.info("ZMENY %s: záznam změn nedoplněn – %s", source, r["reason"])
-            return
+                return bool(r["indexed"])
+            return False
         if review and (review.get("source") or {}).get("uploaded") and review.get("status") != "schvaleno":
             log.info("ZMENY %s: rozpracovaná kontrola nahrané verze – automatická detekce ji nepřepíše", source)
-            return
+            return False
         if not AUTODETECT or not source.lower().endswith(zmeny.SUPPORTED):
-            return
+            return False
         new = zmeny.auto_create(source, data, review)
         if new:
             log.info("ZMENY %s: automaticky nalezeno %d míst → koncept kontroly", source, len(new["items"]))
             if UNVERIFIED:
-                index_review(new, sha)
+                return bool(index_review(new, sha)["indexed"])
+        return False
     except Exception as e:
         log.warning("ZMENY: změny při indexaci %s: %s", source, e)
+        return False
 
 
 # =============================================================================
@@ -335,6 +424,13 @@ def _status_hit(source: str, card: dict | None) -> dict:
             "@changes_status": "missing"}
 
 
+def _set_budget(hits: list[dict]) -> None:
+    """Rozpočet CONTEXT_TOKENS rozdělit mezi záznamy změn (seznam jich může vrátit až 20)."""
+    ch = [h for h in hits if h.get("is_changes")]
+    for h in ch:
+        h["@changes_budget"] = max(600, CONTEXT_TOKENS // len(ch))
+
+
 def route(question: str, history: list[dict] | None = None, *, source: str | None = None,
           filter: str | None = None, info: dict | None = None) -> tuple[list[dict], str, list[str]] | None:
     """Otázka na změny → (úryvky, popis režimu, dotazy). Jiná otázka (nebo nic nenalezeno) → None = běžná cesta."""
@@ -360,6 +456,7 @@ def route(question: str, history: list[dict] | None = None, *, source: str | Non
                 hits = [{"id": "zmeny-seznam", "source": "—", "title": "Přehled změn", "page": 1, "chunk": CHANGES_CHUNK,
                          "is_changes": True, "content": "Schválené změny předpisů" + (f" za období {label}" if label else "") +
                          ": žádné nejsou (v aplikaci není schválená žádná kontrola změn" + (" v tomto období" if label else "") + ")."}]
+            _set_budget(hits)
             return hits, "změny v předpisech · seznam" + (f" ({label})" if label else ""), [question]
 
         # 2) konkrétní dokument
@@ -392,6 +489,7 @@ def route(question: str, history: list[dict] | None = None, *, source: str | Non
         if info is not None:
             info["changes"] = {"route": "dokument", "how": how, "documents": sources,
                                "found": [s for s in sources if s in changes]}
+        _set_budget(hits)
         return hits, f"změny v předpisu · {how}", [topic or question]
     except Exception as e:
         log.warning("ZMENY: cesta pro otázky na změny selhala, použiji běžné vyhledávání: %s", e)

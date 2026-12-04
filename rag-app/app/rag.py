@@ -53,32 +53,32 @@ def ensure_index() -> None:
     az.ensure_index(cfg.EMBEDDING_DIMENSIONS)
 
 
-_schema_checked = False
+_schema_checked: set[str] = set()
 
 
 def _ensure_schema_once() -> None:
     """Jednou za běh procesu doplní do existujícího indexu nová pole (doc_code, is_card…), aby dotazy,
-    které je vybírají, nepadaly ani ve skriptech spuštěných proti staršímu indexu. Aplikace to dělá i při startu."""
-    global _schema_checked
-    if _schema_checked:
-        return
-    _schema_checked = True
-    try:
-        if az.index_exists():
-            ensure_index()
-    except Exception as e:
-        log.warning("Kontrola schématu indexu selhala: %s", e)
+    které je vybírají, nepadaly ani ve skriptech spuštěných proti staršímu indexu. Aplikace to dělá i při startu.
+    Kontroluje každý index, ze kterého se právě čte (více indexů – app/indexy.py)."""
+    for name in az.read_indexes():
+        if name in _schema_checked:
+            continue
+        _schema_checked.add(name)
+        try:
+            if az.index_exists(name):
+                az.ensure_index(cfg.EMBEDDING_DIMENSIONS, name)
+        except Exception as e:
+            log.warning("Kontrola schématu indexu %s selhala: %s", name, e)
 
 
 # =============================================================================
 # Indexace
 # =============================================================================
 
-def delete_source(source: str) -> int:
-    """Smaže všechny úseky daného dokumentu z indexu."""
-    invalidate_validity()
+def _source_ids(source: str) -> list[str]:
+    """Id všech úseků dokumentu v indexu (včetně karty a záznamu změn)."""
     if not az.index_exists():
-        return 0
+        return []
     ids: list[str] = []
     while True:
         res = az.search({"search": "*", "filter": f"source eq '{_quote(source)}'", "select": "id",
@@ -87,18 +87,61 @@ def delete_source(source: str) -> int:
         ids.extend(batch)
         if len(batch) < 1000:
             break
+    return ids
+
+
+def _delete_ids(ids) -> None:
+    ids = list(ids)
     if ids:
-        az.index_documents([{"@search.action": "delete", "id": i} for i in ids])
-    return len(ids)
+        az.index_documents([{"@search.action": "delete", "id": x} for x in ids])
 
 
-def index_chunks(doc: Document, chunks: list[Chunk], version: str | None = None) -> None:
+def delete_source(source: str) -> int:
+    """Smaže všechny úseky daného dokumentu z indexu. Mimo zápis do konkrétního indexu (use_write_index)
+    ze všech indexů v aplikaci – dokument smazaný z úložiště nesmí zůstat nikde."""
     invalidate_validity()
-    """Embeddingy + zápis úseků do indexu.
+    from . import indexy
+    targets = [az.write_index()] if az._WRITE_INDEX.get() else indexy.names()
+    total = 0
+    for idx in targets:
+        with az.use_write_index(idx):
+            try:
+                ids = _source_ids(source)
+            except Exception as e:
+                log.warning("delete_source %s v indexu %s: %s", source, idx, e)
+                continue
+            _delete_ids(ids)
+            total += len(ids)
+    return total
+
+
+def _write_document(actions: list[dict], stale_ids=()) -> None:
+    """Výměna jednoho dokumentu najednou: nové úseky + smazání starých, které v nové verzi nejsou,
+    v jednom požadavku do indexu (az.index_documents ho rozdělí, jen když by překročil limity AI Search
+    – 1000 akcí / 16 MB, tj. jen u velmi dlouhého dokumentu). Dokument tak není rozbitý na půl staré
+    a půl nové verze ani na chvíli, kdy by v indexu chyběl."""
+    batch = actions + [{"@search.action": "delete", "id": x} for x in stale_ids]
+    parts = len(az.index_request_parts(batch))
+    if parts > 1:
+        log.warning("index: dokument %s je velký – zápis ve %d požadavcích", actions[0].get("source"), parts)
+    az.index_documents(batch)
+
+
+def index_chunks(doc: Document, chunks: list[Chunk], version: str | None = None) -> list[str]:
+    """Embeddingy + zápis úseků dokumentu do indexu najednou. Vrací id zapsaných úseků.
     Embeduje se `kontext + text` (viz chunkers.enrich), do pole `content` jde jen text úseku."""
+    actions = prepare_actions(doc, chunks, version)
+    az.ensure_index(len(actions[0]["contentVector"]))
+    _write_document(actions)
+    invalidate_validity()
+    return [a["id"] for a in actions]
+
+
+def prepare_actions(doc: Document, chunks: list[Chunk], version: str | None = None) -> list[dict]:
+    """Připraví zápis úseků do indexu včetně embeddingů – index se tu ještě nemění.
+    (Nejdražší a nejpomalejší část; dokud neskončí, uživatelé vidí starou verzi dokumentu celou.)"""
     vectors = az.embed([embedding_text(c) for c in chunks])
-    az.ensure_index(len(vectors[0]))
-    az.index_documents([
+    return [
         {
             **doc_meta.index_fields(doc.meta, card=bool(c.meta.get("card"))),
             "@search.action": "mergeOrUpload",
@@ -116,17 +159,39 @@ def index_chunks(doc: Document, chunks: list[Chunk], version: str | None = None)
             "contentVector": v,
         }
         for c, v in zip(chunks, vectors)
-    ])
+    ]
 
 
 def ingest(filename: str, data: bytes, content_type: str, *, strategy: str | None = None,
            size: int | None = None, overlap: int | None = None, doc_type: str | None = None,
            enrich_mode: str | None = None, extractor: str | None = None,
-           upload_original: bool = True, version: str | None = None, meta_mode: str | None = None) -> dict:
+           upload_original: bool = True, version: str | None = None, meta_mode: str | None = None,
+           index: str | None = None, container: str | None = None) -> dict:
     """Celý průchod jednoho dokumentu: extrakce → karta z úvodní strany → úseky → obohacení → embeddingy → Blob + index.
-    Znovu nahraný dokument nahradí svou starou verzi. `version` = ETag originálu (při nahrání se zjistí sám).
-    `meta_mode` (none | rules | llm, výchozí RAG_DOC_META) – viz app/doc_meta.py."""
-    doc = extract(filename, data, doc_type=doc_type, extractor=extractor)
+    Znovu nahraný dokument nahradí svou starou verzi bez výpadku: nejdřív se připraví všechny úseky
+    i vektory (index se zatím nemění), pak se dokument vymění najednou – nové úseky (stejná id na místě)
+    i smazání starých, které v nové verzi nejsou, jdou jedním požadavkem. Když příprava selže, stará verze
+    zůstane celá.
+    `version` = ETag originálu (při nahrání se zjistí sám).
+    `meta_mode` (none | rules | llm, výchozí RAG_DOC_META) – viz app/doc_meta.py.
+    `index` = cílový index (výchozí = zvolený zápis / výchozí index), `container` = kontejner originálu
+    (výchozí AZURE_STORAGE_CONTAINER); zdroj dokumentu je pak "<kontejner>::<název>" (azure_clients.split_source)."""
+    from . import indexy
+    source = az.make_source(container, filename) if container else filename
+    target = index or az.write_index()
+    with az.use_write_index(target):
+        res = _ingest(source, data, content_type, strategy=strategy, size=size, overlap=overlap, doc_type=doc_type,
+                      enrich_mode=enrich_mode, extractor=extractor, upload_original=upload_original,
+                      version=version, meta_mode=meta_mode)
+    indexy.add_container(target, az.split_source(source)[0])
+    return {**res, "index": target}
+
+
+def _ingest(filename: str, data: bytes, content_type: str, *, strategy, size, overlap, doc_type, enrich_mode,
+            extractor, upload_original, version, meta_mode) -> dict:
+    # `filename` = zdroj (u jiného kontejneru "<kontejner>::<název>"); název a typ se berou z čistého názvu
+    doc = extract(az.split_source(filename)[1], data, doc_type=doc_type, extractor=extractor)
+    doc.source = filename
     meta = doc_meta.extract_meta(doc, data, meta_mode)
     doc_meta.apply(doc, meta)
     chunks = enrich(doc, make_chunks(doc, strategy, size, overlap), enrich_mode)
@@ -136,33 +201,79 @@ def ingest(filename: str, data: bytes, content_type: str, *, strategy: str | Non
     if card:
         chunks.append(card)
 
+    # 1) příprava – embeddingy všech úseků; index se nemění, uživatelé dál vidí starou verzi
+    actions = prepare_actions(doc, chunks, version)
     if upload_original:
         version = az.upload_blob(filename, data, content_type, {"doctype": doc.doc_type} if doc.doc_type else None) or version
-    removed = delete_source(filename)
-    index_chunks(doc, chunks, version)
-    from . import zmeny_rag                       # změny v předpisu: detekce / záznam změn této verze do indexu
-    zmeny_rag.on_ingest(filename, data, hashlib.sha1(data).hexdigest())
+        for a in actions:
+            a["source_version"] = version_value(filename, version)
+    # 2) výměna celého dokumentu jedním požadavkem: nové úseky (stejná id se přepíšou na místě)
+    #    + smazání starých, které v nové verzi nejsou (kratší dokument, jiný chunking)
+    from . import zmeny_rag
+    changes_id = _doc_key(filename, zmeny_rag.CHANGES_CHUNK)
+    old_ids = set(_source_ids(filename))
+    stale = old_ids - {a["id"] for a in actions} - {changes_id}
+    az.ensure_index(len(actions[0]["contentVector"]))
+    _write_document(actions, stale)
+    invalidate_validity()
+    # 3) záznam změn této verze (potřebuje kartu nové verze v indexu); starý záznam do té doby zůstává
+    #    a smaže se, jen když ho tahle verze nenahradila
+    if not zmeny_rag.on_ingest(filename, data, hashlib.sha1(data).hexdigest()) and changes_id in old_ids:
+        _delete_ids([changes_id])
+        stale.add(changes_id)
+        invalidate_validity()
     return {"file": filename, "pages": len(doc.pages), "chunks": len(chunks) - (1 if card else 0),
-            "replaced_chunks": removed, "doc_type": doc.doc_type, "strategy": strategy or cfg.CHUNK_STRATEGY,
+            "replaced_chunks": len(old_ids), "removed_chunks": len(stale),
+            "doc_type": doc.doc_type, "strategy": strategy or cfg.CHUNK_STRATEGY,
             "enrich": enrich_mode or cfg.ENRICH, "card": bool(card), "title": doc.title,
             "code": meta.get("code"), "meta_source": meta.get("_source")}
 
 
 def reindex_all(*, strategy: str | None = None, size: int | None = None, overlap: int | None = None,
-                enrich_mode: str | None = None) -> list[dict]:
-    """Smaže index a znovu zaindexuje všechny originály z Blob Storage.
-    Použití: po změně chunkingu, obohacení nebo schématu indexu."""
+                enrich_mode: str | None = None, progress=None, recreate: bool = False,
+                index: str | None = None, containers: list[str] | None = None) -> list[dict]:
+    """Znovu zaindexuje všechny originály z Blob Storage – za provozu, postupně dokument po dokumentu.
+    Index se nemaže: každý dokument se nejdřív celý připraví (úseky + embeddingy) a pak se vymění najednou
+    – nové úseky i smazání starých v jednom požadavku (viz ingest). Uživatelé tak celou dobu vidí všechny dokumenty –
+    hotové v nové podobě, zbylé ve staré. Nakonec se z indexu odeberou dokumenty, které už v úložišti nejsou.
+    Použití: po změně chunkingu nebo obohacení.
+    `recreate=True` – index nejdřív smazat a vytvořit znovu (jen při nekompatibilní změně schématu, např. jiná
+    dimenze vektoru nebo analyzér; během přeindexování pak odpovědi vidí jen hotové dokumenty).
+    `index` = který index (výchozí = výchozí index z registru), `containers` = z kterých kontejnerů vzít
+    dokumenty (výchozí = kontejnery, které index už obsahuje; viz app/indexy.py).
+    progress(done, total, current_file, results) – volitelné hlášení průběhu (úloha na pozadí v main.py)."""
+    from . import indexy
+    target = index or az.write_index()
+    info = indexy.get(target) or {}
+    conts = list(dict.fromkeys(containers or info.get("containers") or [az.BLOB_CONTAINER]))
+    with az.use_write_index(target):
+        results = _reindex(strategy, size, overlap, enrich_mode, progress, recreate, conts,
+                           set(info.get("containers") or []) | set(conts))
+    for c in conts:
+        indexy.add_container(target, c)
+    return results
+
+
+def _reindex(strategy, size, overlap, enrich_mode, progress, recreate, conts: list[str], index_conts: set[str]) -> list[dict]:
     # WORKSHOP: takhle se porovnává chunking – změnit parametry, přeindexovat, pustit evaluaci
     #           (automaticky pro víc variant: python -m eval.sweep)
-    az.delete_index()
-    ensure_index()
-    results = []
     from .chunking import SUPPORTED
     from .cu import IMAGE_TYPES
-    for item in az.list_blob_items():
+    # seznam souborů předem, aby šel hlásit celkový počet (např. stav synchronizace _rag-sync/… se přeskočí)
+    # (interní složky aplikace začínají „_“ – _rag-meta/, _rag-zmeny/… – a nejsou dokumenty)
+    items = [{**it, "name": az.make_source(c, it["name"])} for c in conts for it in az.list_blob_items(container=c)
+             if it["name"].lower().endswith(SUPPORTED + IMAGE_TYPES) and not it["name"].startswith("_")]
+    if recreate:
+        log.warning("reindex: index se maže a staví znovu (recreate) – do dokončení není úplný")
+        az.delete_index()
+    ensure_index()
+    results = []
+    for i, item in enumerate(items):
         name = item["name"]
-        if not name.lower().endswith(SUPPORTED + IMAGE_TYPES):
-            continue                                     # např. stav synchronizace (_rag-sync/…)
+        if progress:
+            progress(i, len(items), name, results)
+        if i and cfg.REINDEX_PAUSE:
+            time.sleep(cfg.REINDEX_PAUSE)             # nechat kapacitu AI Search / OpenAI dotazům uživatelů
         try:
             data, content_type, meta = az.download_blob(name)
             # typ dokumentu zadaný při nahrání je v metadatech blobu; jinak se odvodí z názvu
@@ -171,8 +282,37 @@ def reindex_all(*, strategy: str | None = None, size: int | None = None, overlap
                                   version=item.get("etag")))
         except Exception as e:
             log.exception("reindex %s", name)
-            results.append({"file": name, "error": str(e)})
+            results.append({"file": name, "error": str(e)})   # stará verze dokumentu v indexu zůstala
+    if not recreate:
+        results += _remove_orphans({it["name"] for it in items}, set(conts), index_conts)
+    if progress:
+        progress(len(items), len(items), None, results)
     return results
+
+
+def _remove_orphans(names: set[str], scanned: set[str] | None = None, allowed: set[str] | None = None) -> list[dict]:
+    """Po přeindexování za provozu odebere z indexu dokumenty, jejichž originál už v úložišti není
+    (dřív to zařídilo smazání celého indexu): z prošlých kontejnerů (`scanned`) ty, které tam chybí,
+    a dokumenty z kontejnerů, které index vůbec neobsahuje (`allowed`). S prázdným úložištěm nic nemaže."""
+    scanned = scanned or {az.BLOB_CONTAINER}
+    allowed = allowed or scanned
+    if not names:
+        log.warning("reindex: v úložišti nejsou žádné dokumenty – index ponechán beze změny")
+        return []
+    try:
+        res = az.search({"search": "*", "top": 0, "facets": ["source,count:10000"]})
+    except Exception as e:
+        log.warning("reindex: seznam dokumentů v indexu nejde načíst: %s", e)
+        return []
+    out = []
+    for f in res.get("@search.facets", {}).get("source", []):
+        src = f["value"]
+        cont = az.split_source(src)[0]
+        if (cont in scanned and src not in names) or cont not in allowed:
+            n = delete_source(src)
+            log.info("reindex: %s už v úložišti není – odebráno %d úseků", src, n)
+            out.append({"file": src, "orphan": True, "removed_chunks": n})
+    return out
 
 
 def list_documents(with_meta: bool = True) -> list[dict]:
@@ -370,7 +510,17 @@ def search_documents(query: str | None = None, *, top: int = 20, doc_type: str |
 
 def update_meta(source: str, meta: dict) -> dict:
     """Zapíše kartu dokumentu do indexu bez přeindexování: pole doc_code/doc_owner/… u všech úseků (merge)
-    a nová karta (1 embedding). Kontext úseků (embeddingy) se změní až přeindexováním dokumentu."""
+    a nová karta (1 embedding). Kontext úseků (embeddingy) se změní až přeindexováním dokumentu.
+    Zapisuje do všech indexů, kam dokument patří (app/indexy.py)."""
+    from . import indexy
+    res = indexy.per_source(source, lambda: _update_meta_one(source, meta))
+    ok = [r for _, r in res if not isinstance(r, Exception)]
+    if not ok:
+        raise res[0][1]
+    return {**ok[0], "indexes": [i for i, r in res if not isinstance(r, Exception)]}
+
+
+def _update_meta_one(source: str, meta: dict) -> dict:
     _ensure_schema_once()
     rows, skip = [], 0
     while True:
@@ -576,8 +726,15 @@ def previous_sources(history: list[dict] | None) -> list[str]:
 
 
 def interpret_question(question: str, history: list[dict] | None, mode: str) -> dict:
-    """Jak se otázka vyloží pro vyhledávání: {"query", "follow_up", "reason", "method", "scoped"}.
+    """Jak se otázka vyloží pro vyhledávání: {"query", "follow_up", "rewritten", "reason", "method", "scoped"}.
+    `rewritten` = dotaz do vyhledávání se liší od otázky (chat ho pak ukáže).
     První otázka konverzace se nikdy nepřepisuje (bez volání modelu)."""
+    out = _interpret_question(question, history, mode)
+    out["rewritten"] = out["query"].strip() != question.strip()
+    return out
+
+
+def _interpret_question(question: str, history: list[dict] | None, mode: str) -> dict:
     prev_q = next((m["content"] for m in reversed(history or []) if m.get("role") == "user"), "")
     info = {"query": question, "follow_up": False, "reason": "", "method": "-", "scoped": []}
     if not prev_q:
@@ -958,6 +1115,11 @@ def _scan_label(info: dict) -> str:
 EXPLORE_PROMPT = """Posuzuješ, jestli ÚRYVKY z dokumentů stačí k úplné a správné odpovědi na OTÁZKU uživatele.
 Pozor na podobné, ale jiné věci: jiné parkoviště, jiná zóna, jiná budova, jiné zařízení, jiná skupina osob,
 jiné období (např. otázka na parkoviště JIH, úryvek je o parkovišti SEVER) – takový úryvek odpověď NEOBSAHUJE.
+Pozor i na stejné slovo v jiném významu: otázka na „zelenou IDC“ (barva průkazu) × úryvek o místech „označených
+ZELENÁ“ (parkování) – takový úryvek ani jeho dokument s otázkou nesouvisí, NEUVÁDĚJ ho v „jinde_v_dokumentu“.
+Krátká otázka na věc (např. „zelená IDC?“), na kterou úryvek odpovídá řádkem tabulky nebo výčtu (co věc znamená,
+k čemu opravňuje), je „uplna“ – nehledej k ní další „význam“ nebo definici jinde.
+Úryvky označené „⚠ nahrazeno“ jsou ze starší verze předpisu – do „jinde_v_dokumentu“ je nedávej.
 Vrať pouze JSON:
 {"stav": "uplna" | "castecna" | "jiny_objekt" | "nic",
  "pokracovani": [čísla úryvků, které jsou useknuté nebo končí výčtem/postupem, jehož pokračování v dokumentu
@@ -1036,7 +1198,7 @@ def _walk(hits: list[dict], anchors: dict[int, set[str]], steps: int, limit: int
 
 def _explore_judge(question: str, hits: list[dict]) -> dict:
     raw = az.chat([{"role": "system", "content": prompty.get("explore")},
-                   {"role": "user", "content": f"OTÁZKA: {question}\n\nÚRYVKY:\n{context_block(hits)}"}],
+                   {"role": "user", "content": f"OTÁZKA: {question}\n\nÚRYVKY:\n{context_block(hits, question)}"}],
                   max_completion_tokens=2000)
     m = re.search(r"\{.*\}", raw, re.DOTALL)
     data = json.loads(m.group(0)) if m else None
@@ -1099,6 +1261,7 @@ def explore(question: str, hits: list[dict], mode: str | None = None) -> tuple[l
     for _ in range(cfg.EXPLORE_ROUNDS):
         if info["added"] >= budget:
             break
+        mark_validity(hits)          # posouzení pak vidí „⚠ nahrazeno“ u úryvků ze starých verzí
         try:
             j = _explore_judge(question, hits)
         except Exception as e:
@@ -1116,6 +1279,11 @@ def explore(question: str, hits: list[dict], mode: str | None = None) -> tuple[l
             info["added"] += n
         sources = list(dict.fromkeys(hits[r]["source"] for r in j["jinde"]
                                      if r < len(hits) and not hits[r].get("is_card") and not hits[r].get("is_changes")))
+        # nahrazený předpis neprocházet – dohledané úseky ze staré verze odpověď jen matou
+        status = validity_map()
+        if old := [s for s in sources if status.get(s, {}).get("state") == "superseded"]:
+            rnd["skipped_superseded"] = old
+            sources = [s for s in sources if s not in old]
         for src in sources[:cfg.EXPLORE_MAX_DOCS]:
             left = budget - info["added"]
             if left <= 0:
@@ -1154,12 +1322,15 @@ def _context_text(h: dict) -> str:
     return h["parent"] if cfg.USE_PARENT and h.get("parent") else h["content"]
 
 
-def context_block(hits: list[dict]) -> str:
-    """Očíslované úryvky tak, jak je dostane model. Stejný text (stejná nadřazená sekce) jen jednou."""
-    from . import graph
+def context_block(hits: list[dict], question: str | None = None) -> str:
+    """Očíslované úryvky tak, jak je dostane model. Stejný text (stejná nadřazená sekce) jen jednou.
+    Záznam změn (až desítky tisíc tokenů) se zkrátí na rozpočet – přednostně změny související s otázkou."""
+    from . import graph, zmeny_rag
     blocks, seen, noted = [], set(), set()
     for i, h in enumerate(hits, 1):
         text = _context_text(h)
+        if h.get("is_changes"):
+            text = zmeny_rag.trim_for_context(text, question, zmeny_rag.context_budget(h))
         key = hashlib.sha1(text.encode()).hexdigest()
         if key in seen:
             continue
@@ -1167,7 +1338,9 @@ def context_block(hits: list[dict]) -> str:
         code = f", předpis {h['doc_code']}" if h.get("doc_code") else ""
         where = ("karta dokumentu" if h.get("is_card") else
                  ("schválený přehled změn oproti předchozí verzi" if h.get("changes_verified")
-                  else "NEOVĚŘENÝ přehled změn (automaticky z vyznačení v dokumentu)") if h.get("is_changes")
+                  else "NEOVĚŘENÝ přehled změn (automaticky z vyznačení v dokumentu)") +
+                 " – seznam změn z celého dokumentu; u každé uvedené změny napiš i její stranu podle údaje „str. N“ "
+                 "v jejím řádku" if h.get("is_changes")
                  else f"strana {h['page']}")
         warn = f" – ⚠ {validity.label(h['@validity'])}" if h.get("@validity") else ""
         note = ""
@@ -1194,7 +1367,7 @@ def build_messages(question: str, hits: list[dict], history: list[dict] | None =
                    hint: str | None = None) -> list[dict]:
     """Zprávy pro model: systémový prompt, poslední část konverzace, očíslované úryvky + otázka
     (+ poznámka `hint`, např. po zpětné vazbě „špatná informace“)."""
-    context = context_block(hits)
+    context = context_block(hits, question)
     messages = [{"role": "system", "content": cfg.system_prompt()}]
     recent = [m for m in (history or []) if m.get("role") in ("user", "assistant")][-cfg.HISTORY_MESSAGES:]
     messages += [{"role": m["role"], "content": m["content"]} for m in recent]
@@ -1207,12 +1380,19 @@ def build_messages(question: str, hits: list[dict], history: list[dict] | None =
     return messages
 
 
+def _changes_pages(text: str) -> list[int]:
+    """Strany, na kterých jsou změny ze záznamu změn (řádky „- [Změněno] str. 5: …“, app/zmeny_rag.py)."""
+    return sorted({int(p) for p in re.findall(r"^- \[[^\]]*\] str\. (\d+)", text or "", re.M)})
+
+
 def citations(hits: list[dict], snippet_chars: int = 400) -> list[dict]:
     return [
         {"n": i, "source": h["source"], "page": h["page"], "doc_type": h.get("doc_type"),
          "code": h.get("doc_code"), "title": h.get("title"), "card": bool(h.get("is_card")),
          "changes": bool(h.get("is_changes")),   # záznam změn předpisu (app/zmeny_rag.py)
          "changes_verified": bool(h.get("changes_verified")) if h.get("is_changes") else None,
+         # záznam změn je jeden úsek přes celý dokument – `page` je jen první strana se změnou, proto rozsah stran
+         "changes_pages": _changes_pages(h["content"]) if h.get("is_changes") else None,
          "snippet": h["content"][:snippet_chars] + ("…" if len(h["content"]) > snippet_chars else ""),
          "text": h["content"],          # celý úsek – náhled dokumentu podle něj zvýrazní místo v originálu
          "score": h.get("@search.rerankerScore") or h.get("@search.score"), "llm_score": h.get("@llm_score"),
@@ -1295,6 +1475,9 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
               "min_reranker_score": min_reranker_score}
     if rewrite == "multi":
         queries = multi_queries(question, history)
+        if info is not None:      # pro zobrazení v chatu: v jakých variantách se hledalo
+            info.update(method="víc variant", queries=list(queries), query=question,
+                        follow_up=False, rewritten=len(queries) > 1)
         lists, used = [], mode or cfg.SEARCH_MODE
         for q in queries:
             hits, used = search(q, **params)
@@ -1422,7 +1605,7 @@ def check_answer(question: str, answer_text: str, hits: list[dict], mode: str = 
                                        "correction": ""})
     if hits and not nums:
         result["warnings"].append("odpověď neobsahuje žádnou citaci [n]")
-    context = context_block(hits)
+    context = context_block(hits, question)
     try:
         raw = az.chat([{"role": "system", "content": prompty.get("check")},
                        {"role": "user", "content": f"OTÁZKA: {question}\n\nÚRYVKY:\n{context}\n\nODPOVĚĎ:\n{answer_text}"}],

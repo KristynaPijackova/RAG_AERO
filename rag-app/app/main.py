@@ -3,10 +3,12 @@ FastAPI backend + statický frontend pro RAG chatbota nad Azure AI Search.
 """
 from __future__ import annotations
 
+import contextvars
 import html
 import json
 import logging
 import re
+import threading
 import time
 from contextlib import asynccontextmanager
 from urllib.parse import urlencode
@@ -22,6 +24,7 @@ from . import auth
 from . import azure_clients as az
 from . import config as cfg
 from . import rag
+from . import indexy
 from . import chunk_preview, history, nahled, prompty, trenink
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -33,12 +36,18 @@ STATIC = Path(__file__).parent.parent / "static"
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    # Doplní do existujícího indexu nová pole (doc_type, date), aby dotazy na ně nepadaly.
+    # Doplní do existujících indexů nová pole (doc_type, date…), aby dotazy na ně nepadaly.
     try:
-        if az.index_exists():
-            rag.ensure_index()
+        names = indexy.names()
     except Exception:
-        log.exception("Kontrola schématu indexu selhala (aplikace běží dál)")
+        log.exception("Registr indexů nejde načíst")
+        names = [az.SEARCH_INDEX]
+    for name in names:
+        try:
+            if az.index_exists(name):
+                az.ensure_index(cfg.EMBEDDING_DIMENSIONS, name)
+        except Exception:
+            log.exception("Kontrola schématu indexu %s selhala (aplikace běží dál)", name)
     yield
 
 
@@ -103,6 +112,7 @@ async def auth_middleware(request: Request, call_next):
                                 status_code=403, media_type="application/json")
             return Response(_NO_ROLE_HTML.format(user=html.escape(user)), status_code=403,
                             media_type="text/html; charset=utf-8")
+        _select_indexes(request)
         return await call_next(request)
 
     if auth.MODE == "basic" and not auth.basic_ok(request.headers.get("authorization", "")):
@@ -110,7 +120,26 @@ async def auth_middleware(request: Request, call_next):
         return Response("Pro vstup do aplikace se přihlaste.", status_code=401, media_type="text/plain; charset=utf-8",
                         headers={"WWW-Authenticate": 'Basic realm="RAG hackathon", charset="UTF-8"'})
     request.state.role = auth.ADMIN          # basic / off: jedna společná role
+    _select_indexes(request)
     return await call_next(request)
+
+
+INDEX_HEADER = "x-rag-indexes"
+
+
+def _select_indexes(request: Request) -> None:
+    """Indexy, ve kterých tento požadavek hledá: výběr z chatu (hlavička X-Rag-Indexes, čárkami) zúžený
+    na ty, ke kterým má uživatel přístup; bez výběru výchozí index (app/indexy.py)."""
+    raw = request.headers.get(INDEX_HEADER) or request.query_params.get("indexes") or ""
+    if not raw:
+        az.set_read_indexes(None)
+        return
+    try:
+        names = indexy.resolve([x for x in raw.split(",")], auth.grants(request), auth.is_admin(request))
+    except Exception as e:
+        log.warning("Výběr indexů %r: %s", raw, e)
+        names = None
+    az.set_read_indexes(names)
 
 
 class ChatRequest(BaseModel):
@@ -181,6 +210,28 @@ class ReindexRequest(BaseModel):
     size: int | None = Field(default=None, ge=50, le=8000)     # znaky, u strategie tokens tokeny
     overlap: int | None = Field(default=None, ge=0, le=2000)
     enrich: Literal["none", "title", "llm"] | None = None
+    # True = index nejdřív smazat (jen při nekompatibilní změně schématu – výpadek do dokončení).
+    # Výchozí False: přeindexování za provozu po dokumentech, viz rag.reindex_all.
+    recreate: bool = False
+    index: str | None = Field(default=None, max_length=128)        # cílový index (výchozí = výchozí index)
+    containers: list[str] | None = Field(default=None, max_length=50)   # zdrojové kontejnery (výchozí = kontejnery indexu)
+
+
+class IndexCreate(BaseModel):
+    name: str = Field(max_length=128)
+    label: str | None = Field(default=None, max_length=100)
+    allow: list[str] | str | None = None     # app role / object ID skupin / object ID nebo UPN uživatelů, "*" = všichni
+    containers: list[str] | None = None
+
+
+class IndexUpdate(BaseModel):
+    label: str | None = Field(default=None, max_length=100)
+    allow: list[str] | str | None = None
+    containers: list[str] | None = None
+
+
+class ContainerCreate(BaseModel):
+    name: str = Field(max_length=63)
 
 
 def _user(request: Request) -> str | None:
@@ -322,12 +373,18 @@ def document_meta_save(name: str, req: DocMetaRequest):
 @app.post("/api/upload", dependencies=ADMIN)
 async def upload(files: list[UploadFile] = File(...), doc_type: str | None = Form(None),
                  strategy: str | None = Form(None), size: int | None = Form(None),
-                 overlap: int | None = Form(None), enrich: str | None = Form(None)):
+                 overlap: int | None = Form(None), enrich: str | None = Form(None),
+                 container: str | None = Form(None), index: str | None = Form(None)):
     # Chunking z panelu ve frontendu – ať nově nahrané dokumenty mají stejné úseky jako zbytek indexu
     if strategy and strategy not in cfg.CHUNK_STRATEGIES:
         raise HTTPException(422, f"Neznámá strategie: {strategy}")
     if enrich and enrich not in cfg.ENRICH_MODES:
         raise HTTPException(422, f"Neznámé obohacení: {enrich}")
+    index, container = (index or "").strip() or None, (container or "").strip() or None
+    if index and index not in indexy.names():
+        raise HTTPException(422, f"Index {index} v aplikaci není – založte ho v Nastavení → Indexy.")
+    if container and container not in indexy.containers():
+        raise HTTPException(422, f"Kontejner {container} v aplikaci není – založte ho v Nastavení → Indexy.")
     results = []
     for f in files:
         data = await f.read()
@@ -337,7 +394,7 @@ async def upload(files: list[UploadFile] = File(...), doc_type: str | None = For
         try:
             res = rag.ingest(f.filename, data, f.content_type, doc_type=(doc_type or "").strip() or None,
                              strategy=strategy or None, size=size or None, overlap=overlap,
-                             enrich_mode=enrich or None)
+                             enrich_mode=enrich or None, index=index, container=container)
             log.info("ingested %s", res)
             results.append(res)
         except Exception as e:
@@ -357,19 +414,108 @@ def sync_storage(dry_run: bool = Query(False)):
         raise HTTPException(502, str(e))
 
 
-@app.post("/api/reindex", dependencies=ADMIN)
-def reindex(req: ReindexRequest):
-    """Smaže index a znovu zaindexuje všechny dokumenty z úložiště se zadaným chunkingem."""
+# Přeindexování trvá minuty (karta dokumentu, embeddingy, detekce změn), ingress Container Apps ale
+# HTTP požadavek ukončí po 240 s (504). Proto běží ve vlákně na pozadí a stránka se ptá na průběh
+# přes GET /api/reindex. Aplikace může mít víc replik (dotaz na stav může dojít na jinou, než která
+# přeindexovává) – stav se proto průběžně ukládá i do Blob Storage a ostatní repliky ho čtou odtamtud.
+REINDEX_STATUS_BLOB = "_rag-reindex/status.json"
+REINDEX_STALE_S = 30 * 60      # „běží“ bez aktualizace déle než tohle = úloha zanikla (restart / pád repliky)
+_reindex_lock = threading.Lock()
+_reindex_job: dict = {"state": "idle"}
+
+
+def _now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _reindex_snapshot() -> dict:
+    job = dict(_reindex_job)
+    if "results" in job:
+        job["results"] = list(job["results"])
+    return job
+
+
+def _reindex_save() -> None:
+    _reindex_job["updated"] = _now_iso()
+    _reindex_job["updated_ts"] = time.time()
+    try:
+        az.upload_blob(REINDEX_STATUS_BLOB, json.dumps(_reindex_snapshot(), ensure_ascii=False).encode("utf-8"),
+                       "application/json")
+    except Exception as e:                                # stav v blobu je jen pro ostatní repliky
+        log.warning("reindex: stav nelze uložit do blobu: %s", e)
+
+
+def _reindex_from_blob() -> dict:
+    try:
+        data, _, _ = az.download_blob(REINDEX_STATUS_BLOB)
+        job = json.loads(data or b"{}") or {"state": "idle"}
+    except Exception:
+        return _reindex_snapshot()                        # blob zatím není / nejde číst
+    if job.get("state") == "running" and time.time() - float(job.get("updated_ts") or 0) > REINDEX_STALE_S:
+        job.update(state="error", error="Přeindexování bylo přerušeno (restart nebo pád kontejneru). "
+                                        "Spusťte ho znovu – index může být neúplný.")
+    return job
+
+
+def _reindex_status() -> dict:
+    if _reindex_lock.locked():
+        return _reindex_snapshot()                        # přeindexovává tahle replika
+    return _reindex_from_blob()
+
+
+@app.post("/api/reindex", dependencies=ADMIN, status_code=202)
+def reindex(req: ReindexRequest, request: Request):
+    """Spustí na pozadí přeindexování všech dokumentů z úložiště se zadaným chunkingem – za provozu,
+    dokument po dokumentu (nová verze se připraví a zapíše, až pak se smažou staré úseky; recreate=True smaže index).
+    Vrátí hned stav úlohy; průběh a výsledek: GET /api/reindex."""
     if req.strategy and req.strategy not in cfg.CHUNK_STRATEGIES:
         raise HTTPException(422, f"Neznámá strategie: {req.strategy} (povolené: {', '.join(cfg.CHUNK_STRATEGIES)})")
-    try:
-        results = rag.reindex_all(strategy=req.strategy, size=req.size, overlap=req.overlap,
-                                  enrich_mode=req.enrich)
-        log.info("REINDEX %s", json.dumps({"params": req.model_dump(), "files": len(results)}))
-        return results
-    except Exception as e:
-        log.exception("reindex")
-        raise HTTPException(502, str(e))
+    if req.index and req.index not in indexy.names():
+        raise HTTPException(422, f"Index {req.index} v aplikaci není – založte ho v Nastavení → Indexy.")
+    unknown = [c for c in req.containers or [] if c not in indexy.containers()]
+    if unknown:
+        raise HTTPException(422, f"Neznámé kontejnery: {', '.join(unknown)}")
+    if not _reindex_lock.acquire(blocking=False):
+        raise HTTPException(409, "Přeindexování už běží – počkejte na jeho dokončení.")
+    if _reindex_from_blob().get("state") == "running":   # běží na jiné replice
+        _reindex_lock.release()
+        raise HTTPException(409, "Přeindexování už běží – počkejte na jeho dokončení.")
+    _reindex_job.clear()
+    _reindex_job.update(state="running", started=_now_iso(), finished=None, params=req.model_dump(),
+                        user=_user(request), done=0, total=None, current=None, results=[], error=None)
+    _reindex_save()
+
+    def progress(done: int, total: int, current: str | None, results: list[dict]) -> None:
+        _reindex_job.update(done=done, total=total, current=current, results=results)
+        _reindex_save()
+
+    def run() -> None:
+        t0 = time.time()
+        try:
+            results = rag.reindex_all(strategy=req.strategy, size=req.size, overlap=req.overlap,
+                                      enrich_mode=req.enrich, progress=progress,
+                                      recreate=req.recreate, index=req.index, containers=req.containers)
+            _reindex_job.update(state="done", results=results)
+            log.info("REINDEX %s", json.dumps({"params": req.model_dump(), "files": len(results),
+                                               "errors": sum(1 for r in results if r.get("error")),
+                                               "seconds": round(time.time() - t0)}))
+        except Exception as e:
+            log.exception("reindex")
+            _reindex_job.update(state="error", error=str(e)[:1000])
+        finally:
+            _reindex_job.update(current=None, finished=_now_iso())
+            _reindex_save()
+            _reindex_lock.release()
+
+    ctx = contextvars.copy_context()
+    threading.Thread(target=lambda: ctx.run(run), name="reindex", daemon=True).start()
+    return _reindex_snapshot()
+
+
+@app.get("/api/reindex", dependencies=ADMIN)
+def reindex_status():
+    """Stav přeindexování: state idle|running|done|error, done/total, current, results, error."""
+    return _reindex_status()
 
 
 def _blob_or_404(name: str) -> tuple[bytes, str, dict]:
@@ -405,6 +551,68 @@ def document_text(name: str):
         log.exception("extract %s", name)
         raise HTTPException(422, f"Dokument nejde přečíst: {e}")
     return {"name": name, "title": doc.title, "pages": [{"page": p, "text": t} for p, t in doc.pages]}
+
+
+# --- Indexy a kontejnery (app/indexy.py) ------------------------------------------------
+@app.get("/api/indexes")
+def list_indexes(request: Request):
+    """Indexy, které smí uživatel vybrat v chatu (výchozí první a předvybraný)."""
+    return {"indexes": indexy.accessible(auth.grants(request), auth.is_admin(request)),
+            "default": indexy.default_name(), "selected": az.read_indexes()}
+
+
+@app.get("/api/indexes/admin", dependencies=ADMIN)
+def indexes_admin():
+    return indexy.overview()
+
+
+def _index_call(fn, *a, **kw):
+    try:
+        return fn(*a, **kw)
+    except KeyError as e:
+        raise HTTPException(404, f"Index {e.args[0]} v aplikaci není")
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    except RuntimeError as e:
+        raise HTTPException(503, str(e))
+
+
+@app.post("/api/indexes", dependencies=ADMIN)
+def create_index(req: IndexCreate, request: Request):
+    """Nový prázdný index s aktuálním schématem, nebo převzetí existujícího indexu ze služby."""
+    return _index_call(indexy.create, req.name, req.label, req.allow, req.containers, _user(request))
+
+
+@app.patch("/api/indexes/{name}", dependencies=ADMIN)
+def update_index(name: str, req: IndexUpdate):
+    return _index_call(indexy.update, name, label=req.label, allow=req.allow, containers=req.containers)
+
+
+@app.post("/api/indexes/{name}/default", dependencies=ADMIN)
+def set_default_index(name: str, request: Request):
+    """Přepne výchozí index – ten vidí všichni a v chatu je předvybraný."""
+    _index_call(indexy.set_default, name)
+    log.info("INDEXY výchozí → %s (%s)", name, _user(request))
+    return {"default": name}
+
+
+@app.delete("/api/indexes/{name}", dependencies=ADMIN)
+def remove_index(name: str, request: Request, drop: bool = Query(False)):
+    """Odebere index z aplikace; drop=true ho smaže i v AI Search (nevratné)."""
+    _index_call(indexy.remove, name, drop)
+    log.info("INDEXY odebrán %s drop=%s (%s)", name, drop, _user(request))
+    return {"removed": name, "dropped": drop}
+
+
+@app.get("/api/containers", dependencies=ADMIN)
+def list_containers():
+    return {"containers": indexy.containers(), "default": az.BLOB_CONTAINER}
+
+
+@app.post("/api/containers", dependencies=ADMIN)
+def create_container(req: ContainerCreate):
+    """Založí kontejner pro originály dokumentů (v účtu úložiště aplikace)."""
+    return {"name": _index_call(indexy.create_container, req.name)}
 
 
 @app.delete("/api/documents/{name}", dependencies=ADMIN)
