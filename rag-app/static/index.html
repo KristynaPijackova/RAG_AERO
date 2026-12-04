@@ -131,6 +131,10 @@
   .acheck { margin-top: 12px; font-size: 13px; padding: 6px 12px; border-radius: 10px; background: var(--bubble); }
   .acheck.ok { color: var(--ok); } .acheck.problems { color: var(--warn); } .acheck.error, .acheck.pending { color: var(--muted); }
   .acheck summary { cursor: pointer; } .acheck ul { margin: 6px 0 4px 18px; padding: 0; }
+  .valid-warn { margin-top: 12px; font-size: 13px; padding: 6px 12px; border-radius: 10px; color: var(--warn);
+    border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); background: color-mix(in srgb, var(--warn) 8%, transparent); }
+  .valid-warn ul { margin: 4px 0 0 18px; padding: 0; }
+  .vbadge { display: inline-block; font-size: 12px; color: var(--warn); border: 1px solid currentColor; border-radius: 6px; padding: 0 6px; margin-left: 4px; }
   .acheck .orig { white-space: pre-wrap; border-left: 3px solid var(--muted); padding-left: 8px; margin-top: 6px; }
   details.debug { margin-top: 8px; font-size: 12px; color: var(--muted); }
   details.debug pre { white-space: pre-wrap; max-height: 360px; overflow: auto; background: var(--bubble); padding: 10px;
@@ -141,6 +145,20 @@
   .fb button:hover { background: var(--hover); color: var(--text); }
   .fb button.on { background: var(--accent-soft); color: var(--accent); }
   .fb svg { width: 16px; height: 16px; }
+  .fu { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .fu button { border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 999px;
+    padding: 5px 12px; font-size: 13px; cursor: pointer; text-align: left; }
+  .fu button:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .fb-why { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; font-size: 13px; }
+  .fb-why .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  .fb-why .chips button { border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 999px;
+    padding: 3px 10px; cursor: pointer; font-size: 12.5px; }
+  .fb-why .chips button.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+  .fb-why textarea { width: 100%; box-sizing: border-box; min-height: 44px; margin-top: 4px; font: inherit; font-size: 12.5px; }
+  .fb-why .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+  .fb-why .retry { border: 1px solid var(--accent); background: var(--accent-soft); color: var(--accent); border-radius: 999px;
+    padding: 4px 12px; cursor: pointer; font-size: 12.5px; }
+  .fb-why small { color: var(--muted); }
   .scoped-note { display: block; font-size: 12px; opacity: .75; margin-top: 4px; }
 
   /* Úvodní obrazovka */
@@ -155,6 +173,10 @@
 
   /* Vstup */
   .composer-wrap { padding: 0 16px 14px; }
+  #depthBar { display: flex; gap: 6px; max-width: 768px; margin: 6px auto 0; font-size: 12.5px; }
+  #depthBar label { border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; cursor: pointer; color: var(--muted); }
+  #depthBar label:has(input:checked) { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+  #depthBar input { display: none; }
   #scope { display: none; align-items: center; gap: 8px; max-width: 768px; margin: 0 auto 8px; padding: 6px 8px 6px 12px;
     border: 1px solid var(--border); border-radius: 999px; background: var(--accent-soft); font-size: 13px; width: fit-content; }
   #scope.on { display: flex; }
@@ -186,6 +208,14 @@
   @media (hover: none) { ul.convs li button.del { opacity: 1; } }
   .convs-empty { font-size: 12.5px; color: var(--muted); padding: 2px 8px; }
   .side-menu { display: flex; flex-direction: column; gap: 2px; margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
+  .side-menu a.side-btn-link { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 8px; font-size: 14px; color: inherit; text-decoration: none; }
+  .side-menu a.side-btn-link:hover { background: var(--hover); }
+  .side-menu a.side-btn-link span { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%;
+    border: 1px solid var(--border); font-size: 12px; color: var(--muted); flex: none; }
+  #promptTest { display: flex; align-items: center; gap: 8px; max-width: 768px; margin: 0 auto 8px; padding: 6px 8px 6px 12px; flex-wrap: wrap;
+    border: 1px solid var(--warn); border-radius: 999px; background: color-mix(in srgb, var(--warn) 14%, transparent); font-size: 13px; width: fit-content; }
+  #promptTest[hidden] { display: none; }
+  #promptTest button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 14px; border-radius: 50%; width: 22px; height: 22px; }
   .side-menu button { display: flex; align-items: center; gap: 10px; border: 0; background: none; cursor: pointer; text-align: left;
     padding: 8px; border-radius: 8px; font-size: 14px; }
   .side-menu button:hover { background: var(--hover); }
@@ -317,10 +347,11 @@
         <button type="button" data-open="settingsDlg"><span aria-hidden="true">⚙</span> Nastavení</button>
         <button type="button" data-open="helpDlg"><span aria-hidden="true">?</span> Jak se ptát</button>
         <button type="button" data-open="ragDlg"><span aria-hidden="true">i</span> Co je RAG?</button>
+        <a href="/prompty" class="side-btn-link"><span aria-hidden="true">✎</span> Prompty</a>
       </nav>
     </div>
     <div class="side-foot">
-      <nav><a href="/dokumenty">Dokumenty</a><a href="/evaluace">Evaluace</a><a href="/chunking">Porovnat chunking</a><a href="/nahled">Co je v AI Search</a><a href="/trenink">Trénink otázek</a><a href="/auth/logout" data-logout hidden>Odhlásit</a></nav>
+      <nav><a href="/dokumenty">Dokumenty</a><a href="/citelnost">Čitelnost předpisů</a><a href="/zmeny">Změny v předpisu</a><a href="/evaluace">Evaluace</a><a href="/statistiky">Statistiky</a><a href="/prompty">Prompty</a><a href="/chunking">Porovnat chunking</a><a href="/nahled">Co je v AI Search</a><a href="/trenink">Trénink otázek</a><a href="/auth/logout" data-logout hidden>Odhlásit</a></nav>
     </div>
   </aside>
   <div class="backdrop" id="backdrop"></div>
@@ -347,6 +378,9 @@
       </div>
     </div>
     <div class="composer-wrap">
+      <div id="promptTest" role="status" hidden>🧪 Testujete vlastní prompt jen u sebe: <span id="promptTestNames"></span>
+        <a href="/prompty">upravit / navrhnout správcům</a>
+        <button type="button" id="promptTestClear" title="Vrátit platné prompty" aria-label="Vypnout test promptů">✕</button></div>
       <div id="scope" role="status">🔎 Jen v dokumentu <b id="scopeName"></b>
         <button type="button" id="scopeClear" title="Hledat znovu ve všech dokumentech" aria-label="Hledat ve všech dokumentech">✕</button></div>
       <form id="form">
@@ -355,6 +389,11 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
         </button>
       </form>
+      <div id="depthBar" role="radiogroup" aria-label="Hloubka hledání">
+        <label title="Běžné vyhledávání bez smyček a bez volání modelu navíc – jen useknutý úsek se doplní o pokračování. Nejrychlejší."><input type="radio" name="depth" value="fast"> ⚡ Rychlé</label>
+        <label title="Model zkontroluje, jestli úryvky odpovídají; když je text useknutý nebo je úryvek o něčem podobném (SEVER místo JIH), dohledá okolí a chybějící část dokumentu. Při hledání v jednom dokumentu ho projde celý. Pomalejší, 1–3 volání modelu navíc."><input type="radio" name="depth" value="thorough"> 🔬 Důkladné</label>
+        <input type="hidden" id="depth">
+      </div>
       <p class="disclaimer">Odpovědi generuje umělá inteligence (Azure OpenAI) jen z nahraných dokumentů a mohou obsahovat chyby. Důležité informace ověřte ve zdroji.<span class="kbd"> Enter = odeslat, Shift+Enter = nový řádek.</span></p>
     </div>
   </main>
@@ -406,11 +445,18 @@
             <select id="neighbors"><option value="0">ne</option><option value="1">±1</option><option value="2">±2</option></select></div>
           <label class="check" title="Vyhledá širší výběr kandidátů a chat model je seřadí podle toho, zda odpovídají na otázku (0–3). Nesouvisející vyřadí. Jedno volání modelu navíc.">
             <input type="checkbox" id="llmRerank"> Přeřadit výsledky jazykovým modelem (LLM rerank)</label>
+          <div class="field" title="Když nalezený úsek vypadá useknutý (končí dvojtečkou, uprostřed věty), přidá se pokračování z dokumentu. „Model posoudí“ navíc zkontroluje, jestli úryvky odpovídají – když je dokument správný, ale úryvek o něčem podobném (parkoviště SEVER místo JIH), dohledá chybějící část v tomtéž dokumentu. 1–2 volání modelu navíc.">
+            <label for="explore">Dohledat okolí</label>
+            <select id="explore"><option value="">podle hloubky hledání</option><option value="llm">model posoudí</option><option value="cut">jen useknuté úseky</option><option value="off">ne</option></select></div>
+          <div class="field" title="Při hledání jen v jednom dokumentu (🔎): když se dokument vejde do kontextu modelu, projdou se všechny jeho úseky (bez vyhledávání), model vytáhne ty, které k otázce patří, a z nich odpoví. Hodí se na výčty („všechny lhůty“). Velký dokument = víc paralelních volání; nad limit se použije běžné vyhledávání.">
+            <label for="docScanMode">Jeden dokument: projít celý</label>
+            <select id="docScanMode"><option value="">podle hloubky hledání</option><option value="auto">ano, když se vejde</option><option value="off">ne, jen vyhledávat</option></select></div>
           <div class="field" title="Po vygenerování chat model ověří, že tvrzení v odpovědi jsou v úryvcích a citace [n] sedí. Označit = jen upozorní; Opravit = tvrzení bez opory odstraní/opraví (původní znění zůstane v detailu). 1–2 volání modelu navíc.">
             <label for="answerCheck">Kontrola odpovědi</label>
             <select id="answerCheck"><option value="off">ne</option><option value="flag">označit</option><option value="fix">opravit</option></select></div>
         </details>
         <label class="check"><input type="checkbox" id="stream" checked> Průběžná odpověď (streaming)</label>
+        <label class="check"><input type="checkbox" id="followups" checked> Navrhovat navazující otázky</label>
         <label class="check"><input type="checkbox" id="debug"> Debug: úryvky a prompt</label>
       </section>
 
@@ -658,7 +704,7 @@ document.querySelectorAll("dialog.dlg").forEach(d => d.addEventListener("click",
 
 // --- Nastavení (výchozí hodnoty z /api/config, volby uživatele v localStorage) ---
 const SETTINGS = ["mode", "topk", "docType", "stream", "debug", "strategy", "size", "overlap",
-                  "rewrite", "vweight", "minscore", "enrich", "expandRefs", "neighbors", "llmRerank", "answerCheck"];
+                  "rewrite", "vweight", "minscore", "enrich", "expandRefs", "neighbors", "llmRerank", "answerCheck", "docScanMode", "explore", "depth", "followups"];
 let STRATEGIES = [], CFG = {};
 
 // Popisek a jednotka podle strategie (u "tokens" je délka v tokenech)
@@ -670,8 +716,8 @@ function updateStrategyUi(resetValues) {
   $("overlapLabel").textContent = `Překryv (${unit})`;
   $("strategyHint").textContent = s.description + (s.needs_azure ? " Volá embeddingy při dělení." : "");
   if (resetValues) {
-    $("size").value = s.unit === "tokens" ? CFG.chunk_tokens : CFG.chunk_chars;
-    $("overlap").value = s.unit === "tokens" ? CFG.chunk_token_overlap : CFG.chunk_overlap;
+    $("size").value = s.default_size ?? (s.unit === "tokens" ? CFG.chunk_tokens : CFG.chunk_chars);
+    $("overlap").value = s.default_overlap ?? (s.unit === "tokens" ? CFG.chunk_token_overlap : CFG.chunk_overlap);
     saveSettings();
   }
 }
@@ -708,10 +754,14 @@ async function loadConfig() {
     if (!("expandRefs" in saved)) $("expandRefs").checked = !!c.expand_refs;
     if (!saved.neighbors) $("neighbors").value = String(c.neighbors || 0);
     if (!("llmRerank" in saved)) $("llmRerank").checked = !!c.llm_rerank;
+    if (!saved.depth) $("depth").value = c.depth || "thorough";
+    syncDepth();
     if (!saved.answerCheck) $("answerCheck").value = c.answer_check || "off";
     updateStrategyUi(false);
-    if (!saved.size) $("size").value = $("sizeLabel").textContent.includes("tokeny") ? c.chunk_tokens : c.chunk_chars;
-    if (!saved.overlap) $("overlap").value = $("overlapLabel").textContent.includes("tokeny") ? c.chunk_token_overlap : c.chunk_overlap;
+    const st = STRATEGIES.find(x => x.name === $("strategy").value) || {};
+    const tok = $("sizeLabel").textContent.includes("tokeny");
+    if (!saved.size) $("size").value = st.default_size ?? (tok ? c.chunk_tokens : c.chunk_chars);
+    if (!saved.overlap) $("overlap").value = st.default_overlap ?? (tok ? c.chunk_token_overlap : c.chunk_overlap);
     const current = $("docType").value;
     $("docType").innerHTML = '<option value="">všechny</option>' +
       c.doc_types.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
@@ -752,14 +802,41 @@ $("scopeClear").addEventListener("click", () => setScope(null));
 $("messages").addEventListener("click", e => {
   const src = e.target.closest?.(".scope-btn")?.dataset.scope;
   if (src) setScope(src);
+  // 🔬 Zkusit znovu důkladně v dokumentu – bez hodnocení 👎 (jinak stejné jako opakování ze zpětné vazby)
+  const retryDoc = e.target.closest?.("[data-retry-doc]")?.dataset.retryDoc;
+  const msg = e.target.closest?.(".msg");
+  if (retryDoc && msg?.dataset.question && !busy) retryInDocument(msg.dataset.question, msg.dataset.answer, retryDoc);
 });
 $("docs").addEventListener("click", e => {
   const src = e.target.closest?.("[data-scope]")?.dataset.scope;
   if (src) setScope(src);
 });
 
+// --- Hloubka hledání (⚡ rychlé / 🔬 důkladné) – radio tlačítka zrcadlí skryté pole #depth (ukládá se s nastavením) ---
+function syncDepth() { document.querySelectorAll('#depthBar input[name="depth"]').forEach(r => r.checked = r.value === $("depth").value); }
+$("depthBar").addEventListener("change", e => {
+  if (e.target.name !== "depth") return;
+  $("depth").value = e.target.value; saveSettings();
+});
+
+// --- Osobní test promptů (stránka /prompty ukládá {klíč: text} do localStorage, posílá se s každou otázkou) ---
+function promptTests() {
+  try { const t = JSON.parse(localStorage.getItem("rag-prompt-tests") || "{}"); return Object.keys(t || {}).length ? t : null; }
+  catch { return null; }
+}
+const PROMPT_NAMES = { system: "odpověď", rewrite: "přeformulování", multi: "varianty dotazu", followup_detect: "navazující otázka",
+  rerank: "LLM rerank", explore: "dohledání okolí", doc_scan: "celý dokument", check: "kontrola", fix: "oprava", followups: "návrhy otázek" };
+function showPromptTests() {
+  const t = promptTests();
+  $("promptTest").hidden = !t;
+  $("promptTestNames").textContent = t ? Object.keys(t).map(k => PROMPT_NAMES[k] || k).join(", ") : "";
+}
+$("promptTestClear").addEventListener("click", () => { try { localStorage.removeItem("rag-prompt-tests"); } catch {} showPromptTests(); });
+window.addEventListener("storage", e => { if (e.key === "rag-prompt-tests") showPromptTests(); });
+showPromptTests();
+
 // --- Chat ---
-function chatBody(question) {
+function chatBody(question, extra) {
   return JSON.stringify({ question, history, mode: $("mode").value, top_k: +$("topk").value || null,
                           doc_type: $("docType").value || null, debug: $("debug").checked,
                           rewrite: $("rewrite").value || null,
@@ -767,11 +844,35 @@ function chatBody(question) {
                           min_reranker_score: $("minscore").value === "" ? null : +$("minscore").value,
                           expand_refs: $("expandRefs").checked, source: scope,
                           neighbors: +$("neighbors").value || 0, llm_rerank: $("llmRerank").checked,
-                          answer_check: $("answerCheck").value || null, conversation_id: convId });
+                          answer_check: $("answerCheck").value || null, doc_scan: $("docScanMode").value || null,
+                          explore: $("explore").value || null, depth: $("depth").value || null,
+                          followups: $("followups").checked ? null : 0,
+                          conversation_id: convId, prompts: promptTests(), ...(extra || {}) });
 }
 
 // Jak se otázka vyložila: navazuje na předchozí? hledáno jako… (režim auto / off / llm)
+function docScanHtml(d) {
+  if (!d) return "";
+  if (d.status === "ok") return `<div class="qinfo"><b>📖 Prošel jsem celý dokument</b> · ${d.chunks} úseků (~${Math.round(d.tokens / 1000)}k tokenů), ` +
+    `${d.calls} ${d.calls === 1 ? "volání" : "volání paralelně"} → ${d.relevant} relevantních` +
+    (d.dropped ? `, do odpovědi ${d.used} (zbytek se nevešel)` : "") + `</div>`;
+  return `<div class="qinfo">Celý dokument se neprošel – ${esc(d.reason || d.status)}; použito běžné vyhledávání</div>`;
+}
+function exploreHtml(x) {
+  if (!x || !x.rounds || !x.rounds.length) return "";
+  const parts = x.rounds.map(r => r.kind === "useknuté" ? (r.added ? `pokračování useknutého textu +${r.added}` : "")
+    : r.error ? "posouzení selhalo"
+    : r.stav === "uplna" ? "model: úryvky stačí"
+    : r.stav === "nic" ? "model: úryvky nesouvisí"
+    : `model: ${r.stav === "jiny_objekt" ? "jiná věc než hledaná" : "neúplné"}${r.duvod ? ` (${esc(r.duvod)})` : ""}` +
+      (r.added ? ` → +${r.added}` : " → nic dalšího") +
+      (r.documents || []).map(d => ` · ${esc(d.source)}: ${esc(d.how)}${r.hledat ? ` „${esc(r.hledat)}“` : ""}`).join("")).filter(Boolean);
+  if (!parts.length) return "";
+  return `<div class="qinfo"><b>🧭 Dohledáno okolí${x.added ? ` (+${x.added} úseků)` : ""}</b> · ${parts.join(" · ")}</div>`;
+}
 function queryHtml(q) {
+  if (q && q.explore) return queryHtml({ ...q, explore: null }) + exploreHtml(q.explore);
+  if (q && q.doc_scan) return docScanHtml(q.doc_scan) + queryHtml({ ...q, doc_scan: null });
   if (!q || !q.method || q.method === "-") return "";
   if (q.follow_up) return `<div class="qinfo"><b>↪ Navazuje na předchozí otázku</b> · hledáno jako „${esc(q.query)}“` +
     (q.scoped && q.scoped.length ? ` · přednostně i v ${q.scoped.map(esc).join(", ")}` : "") +
@@ -794,11 +895,16 @@ function sourcesHtml(meta) {
     const btn = source === scope ? "" :
       ` <button type="button" class="scope-btn" data-scope="${esc(source)}">🔎 Ptát se dál jen v tomto dokumentu</button>`;
     const view = ` <button type="button" class="view-btn" data-view-doc="${esc(source)}">📄 Otevřít dokument</button>`;
-    return `<div class="src-doc"><span class="letter">${letters.get(source)}</span><b>${esc(source)}</b> ` +
-      `<small>· ${cs.length} ${cs.length === 1 ? "úryvek" : cs.length < 5 ? "úryvky" : "úryvků"} · str. ${pages}</small>${view}${btn}</div>` +
+    const retry = ` <button type="button" class="scope-btn" data-retry-doc="${esc(source)}" title="Stejnou otázku položit znovu jen v tomto dokumentu, důkladně (projde ho celý / dohledá okolí); model ví, že předchozí odpověď nesedí. Neukládá se jako hodnocení.">🔬 Zkusit znovu důkladně v tomto dokumentu</button>`;
+    const v = cs.find(c => c.validity)?.validity;
+    const badge = v ? ` <span class="vbadge" title="${esc(v.label)}">⚠ ${v.state === "future" ? "zatím neúčinný" : "nahrazeno"}</span>` : "";
+    return `<div class="src-doc"><span class="letter">${letters.get(source)}</span><b>${esc(source)}</b>${badge} ` +
+      `<small>· ${cs.length} ${cs.length === 1 ? "úryvek" : cs.length < 5 ? "úryvky" : "úryvků"} · str. ${pages}</small>${view}${btn}${retry}</div>` +
       cs.map(c => `<div class="src" id="src-${c.n}"><b>[${c.n}]</b> strana ${c.page}` +
         (c.score != null ? ` · skóre ${(+c.score).toFixed(3)}` : "") +
-        (c.llm_score != null ? ` · LLM ${c.llm_score}/3` : "") + `<br>${esc(c.snippet)}` +
+        (c.llm_score != null ? ` · LLM ${c.llm_score}/3` : "") +
+        (c.explore ? ` · <i>dohledáno: ${esc(c.explore)}</i>` : "") +
+        (c.extract ? `<br><i>Výtah: ${esc(c.extract)}</i>` : "") + `<br>${esc(c.snippet)}` +
         `<div class="src-actions"><button type="button" class="view-btn" data-view-n="${c.n}">Zobrazit v dokumentu</button></div></div>`).join("");
   }).join("");
   const docs = groups.size;
@@ -810,6 +916,17 @@ function sourcesHtml(meta) {
     html += `<details class="debug"><summary>Debug: filtr ${esc(meta.debug.filter || "žádný")}, ${meta.debug.hits.length} úryvků, ${meta.debug.messages.length} zpráv</summary><pre>${esc(prompt)}</pre></details>`;
   }
   return html;
+}
+
+// Odpověď cituje nahrazený nebo zatím neúčinný předpis → varování pod odpovědí (stav z app/validity.py)
+function validityHtml(answer, citations) {
+  const nums = new Set(cited(answer || ""));
+  const docs = new Map();
+  for (const c of citations || []) if (c.validity && nums.has(c.n)) docs.set(c.source, c.validity);
+  if (!docs.size) return "";
+  const items = [...docs].map(([source, v]) => `<li><b>${esc(source)}</b>: ${esc(v.label)}` +
+    (v.by ? ` · <button type="button" class="view-btn" data-view="${esc(v.by)}">📄 Otevřít platný předpis</button>` : "") + "</li>").join("");
+  return `<div class="valid-warn">⚠ Odpověď vychází i z předpisu, který neplatí:<ul>${items}</ul></div>`;
 }
 
 function checkHtml(meta) {
@@ -828,22 +945,98 @@ function checkHtml(meta) {
 }
 
 const ICONS = {
+  word: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>',
+  print: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="7"/></svg>',
   copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
   up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v11H3V10h4zM7 10l4-8a3 3 0 0 1 3 3v4h6a2 2 0 0 1 2 2.3l-1.4 8A2 2 0 0 1 18.6 21H7"/></svg>',
   down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 14V3h4v11h-4zM17 14l-4 8a3 3 0 0 1-3-3v-4H4a2 2 0 0 1-2-2.3l1.4-8A2 2 0 0 1 5.4 3H17"/></svg>',
 };
+// Návrhy navazujících otázek pod odpovědí (rag.suggest_followups); klik otázku rovnou položí
+function followupsHtml(items) {
+  return (items || []).length ? `<div class="fu">${items.map(q =>
+    `<button type="button" data-ask="${esc(q)}">${esc(q)}</button>`).join("")}</div>` : "";
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest?.(".fu button[data-ask]");
+  if (!b || busy) return;
+  $("q").value = b.dataset.ask; $("form").requestSubmit();
+});
+
+// --- Export odpovědi: kopírování se zdroji, Word (/api/export/docx), tisk / PDF ---
+function usedCites(msg) {
+  const all = msg._cites || [], nums = new Set(cited(msg.dataset.answer || ""));
+  const used = all.filter(c => nums.has(c.n));
+  return used.length ? used : all;
+}
+function citeLine(c) {
+  const name = c.title || c.source, code = c.code && !String(name).includes(c.code) ? c.code + " – " : "";
+  const extra = [c.source && c.source !== name ? "soubor " + c.source : "", c.page && !c.card ? "str. " + c.page : "",
+                 c.validity?.label ? "⚠ " + c.validity.label : ""].filter(Boolean).join(", ");
+  return `[${c.n}] ${code}${name}${extra ? ` (${extra})` : ""}`;
+}
+function answerWarnings(msg) {
+  const nums = new Set(cited(msg.dataset.answer || "")), out = [];
+  for (const c of msg._cites || []) if (c.validity && nums.has(c.n)) out.push(`${c.source}: ${c.validity.label}`);
+  return [...new Set(out)];
+}
+function exportHtml(msg) {
+  const q = msg.dataset.question || "", cites = usedCites(msg), warn = answerWarnings(msg);
+  return `<h1>Odpověď asistenta nad dokumenty</h1><p class="when">${new Date().toLocaleString("cs-CZ")}</p>` +
+    `<h2>Otázka</h2><p>${esc(q)}</p><h2>Odpověď</h2>${render(msg.dataset.answer || "")}` +
+    warn.map(w => `<p class="warn">⚠ ${esc(w)}</p>`).join("") +
+    (cites.length ? `<h2>Zdroje</h2><ol class="src">${cites.map(c => `<li>${esc(citeLine(c))}` +
+      (c.snippet ? `<div class="snip">${esc(c.snippet)}</div>` : "") + `</li>`).join("")}</ol>` : "") +
+    `<p class="disc">Odpověď vygeneroval AI asistent z úryvků firemních dokumentů. Před použitím ji ověřte v platném znění citovaného předpisu.</p>`;
+}
+async function copyAnswer(msg) {
+  const cites = usedCites(msg);
+  const text = (msg.dataset.answer || "") + (cites.length ? "\n\nZdroje:\n" + cites.map(citeLine).join("\n") : "");
+  if (window.ClipboardItem) {
+    const html = render(msg.dataset.answer || "") + (cites.length ? `<p><b>Zdroje:</b></p><ul>${cites.map(c => `<li>${esc(citeLine(c))}</li>`).join("")}</ul>` : "");
+    await navigator.clipboard.write([new ClipboardItem({ "text/plain": new Blob([text], { type: "text/plain" }),
+                                                         "text/html": new Blob([html], { type: "text/html" }) })]);
+  } else await navigator.clipboard.writeText(text);
+}
+async function exportAnswer(msg, kind, btn) {
+  if (kind === "print") {
+    const w = window.open("", "_blank");
+    if (!w) { alert("Prohlížeč zablokoval nové okno – povolte vyskakovací okna pro tuto stránku."); return; }
+    w.document.write(`<!DOCTYPE html><html lang="cs"><head><meta charset="utf-8"><title>Odpověď asistenta</title><style>
+      body{font:14px/1.5 Calibri,Segoe UI,Arial,sans-serif;max-width:760px;margin:32px auto;color:#111;padding:0 16px}
+      h1{font-size:20px;margin:0}h2{font-size:15px;margin:20px 0 6px}.when{color:#666;font-size:12px;margin:2px 0 0}
+      .cite{font-weight:600}.warn{color:#9a6700}.src li{margin-bottom:6px}.snip{font-style:italic;font-size:12px;color:#444}
+      .disc{margin-top:24px;font-size:11px;color:#666;border-top:1px solid #ddd;padding-top:8px}
+      @media print{body{margin:0 auto}}</style></head><body>${exportHtml(msg)}</body></html>`);
+    w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
+    return;
+  }
+  btn.disabled = true;
+  try {
+    const r = await fetch("/api/export/docx", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: msg.dataset.question || "", answer: msg.dataset.answer || "",
+                             citations: (msg._cites || []).map(({ text, ...c }) => c), warnings: answerWarnings(msg) }) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "HTTP " + r.status);
+    const name = /filename=([^;]+)/.exec(r.headers.get("Content-Disposition") || "")?.[1] || "odpoved.docx";
+    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(await r.blob()), download: name });
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (err) { alert("Export do Wordu se nepovedl: " + (err.message || err)); }
+  btn.disabled = false;
+}
+
 function feedbackHtml() {
-  return `<div class="fb"><button data-copy title="Kopírovat odpověď" aria-label="Kopírovat odpověď">${ICONS.copy}</button>` +
+  return `<div class="fb"><button data-copy title="Kopírovat odpověď se zdroji" aria-label="Kopírovat odpověď se zdroji">${ICONS.copy}</button>` +
+    `<button data-export="docx" title="Stáhnout jako Word" aria-label="Stáhnout jako Word">${ICONS.word}</button>` +
+    `<button data-export="print" title="Tisk / uložit jako PDF" aria-label="Tisk / uložit jako PDF">${ICONS.print}</button>` +
     `<button data-fb="up" title="Dobrá odpověď" aria-label="Dobrá odpověď">${ICONS.up}</button>` +
     `<button data-fb="down" title="Špatná odpověď" aria-label="Špatná odpověď">${ICONS.down}</button></div>`;
 }
 
-async function askStream(question, pending) {
-  const r = await fetch("/api/chat/stream", { method: "POST", headers: { "Content-Type": "application/json", "X-Client-Id": CLIENT_ID }, body: chatBody(question) });
+async function askStream(question, pending, extra) {
+  const r = await fetch("/api/chat/stream", { method: "POST", headers: { "Content-Type": "application/json", "X-Client-Id": CLIENT_ID }, body: chatBody(question, extra) });
   if (!r.ok) { const b = await r.json().catch(() => ({})); throw new Error(b.detail || ("HTTP " + r.status)); }
   const reader = r.body.getReader(); const dec = new TextDecoder();
   let buf = "", text = "", meta = { citations: [], mode: "" };
-  const draw = () => { pending.innerHTML = render(text || "…", meta.citations) + checkHtml({ ...meta, pending: true }) + queryHtml(meta.query) + sourcesHtml(meta); $("messages").scrollTop = $("messages").scrollHeight; };
+  const draw = () => { pending.innerHTML = render(text || "…", meta.citations) + validityHtml(text, meta.citations) + checkHtml({ ...meta, pending: true }) + queryHtml(meta.query) + sourcesHtml(meta); $("messages").scrollTop = $("messages").scrollHeight; };
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
@@ -857,7 +1050,9 @@ async function askStream(question, pending) {
       else if (ev.type === "delta") text += ev.text;
       else if (ev.type === "replace") text = ev.text;
       else if (ev.type === "check") meta = { ...meta, check: ev };
+      else if (ev.type === "followups") { meta = { ...meta, followups: ev.items }; continue; }
       else if (ev.type === "saved") meta = { ...meta, conversation: ev.conversation };
+      else if (ev.type === "status") { pending.innerHTML = TYPING.replace("Hledám v dokumentech…", esc(ev.text)); continue; }
       else if (ev.type === "error") throw new Error(ev.message);
       draw();
     }
@@ -871,13 +1066,14 @@ $("form").addEventListener("submit", async (e) => {
   if (!question) return;
   $("q").value = ""; busy = true; autosize();
   if (!convId) convId = newConvId();
+  document.querySelectorAll("#thread .fu").forEach(el => el.remove());
   addMessage("user", render(question) + (scope ? `<span class="scoped-note">🔎 jen v: ${esc(scope)}</span>` : ""));
   const pending = addMessage("bot", TYPING);
   try {
     const res = $("stream").checked
       ? await askStream(question, pending)
       : await api("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: chatBody(question) });
-    pending.innerHTML = render(res.answer, res.citations) + checkHtml(res) + queryHtml(res.query) + sourcesHtml(res) + feedbackHtml();
+    pending.innerHTML = render(res.answer, res.citations) + validityHtml(res.answer, res.citations) + checkHtml(res) + queryHtml(res.query) + sourcesHtml(res) + feedbackHtml() + followupsHtml(res.followups);
     pending.dataset.question = question; pending.dataset.answer = res.answer; pending.dataset.mode = res.mode;
     pending._cites = res.citations || [];
     if (res.conversation) { pending.dataset.turn = res.conversation.turn; loadHistory(); }
@@ -915,8 +1111,9 @@ async function openConversation(id) {
     convId = id; history.length = 0; setScope(null); $("thread").innerHTML = "";
     for (const t of c.turns) {
       addMessage("user", render(t.question));
-      const m = addMessage("bot", render(t.answer, t.citations) + checkHtml({ check: t.check }) + queryHtml(t.query) +
-        sourcesHtml({ citations: t.citations || [], mode: t.mode || "" }) + feedbackHtml());
+      const m = addMessage("bot", render(t.answer, t.citations) + validityHtml(t.answer, t.citations) + checkHtml({ check: t.check }) + queryHtml(t.query) +
+        sourcesHtml({ citations: t.citations || [], mode: t.mode || "" }) + feedbackHtml() +
+        (t === c.turns[c.turns.length - 1] ? followupsHtml(t.followups) : ""));
       Object.assign(m.dataset, { question: t.question, answer: t.answer, mode: t.mode || "", turn: t.turn, conv: id });
       m._cites = t.citations || [];
       if (t.rating) m.querySelector(`.fb button[data-fb="${t.rating}"]`)?.classList.add("on");
@@ -941,16 +1138,85 @@ $("messages").addEventListener("click", async e => {
   const btn = e.target.closest?.(".fb button"); if (!btn) return;
   const msg = btn.closest(".msg");
   if (btn.dataset.copy !== undefined) {
-    try { await navigator.clipboard.writeText(msg.dataset.answer || ""); btn.classList.add("on"); setTimeout(() => btn.classList.remove("on"), 1200); } catch {}
+    try { await copyAnswer(msg); btn.classList.add("on"); setTimeout(() => btn.classList.remove("on"), 1200); } catch {}
     return;
   }
+  if (btn.dataset.export) { exportAnswer(msg, btn.dataset.export, btn); return; }
   const rating = btn.dataset.fb;
   msg.querySelectorAll(".fb button[data-fb]").forEach(b => b.classList.toggle("on", b === btn));
-  await api("/api/feedback", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question: msg.dataset.question, answer: msg.dataset.answer, rating, mode: msg.dataset.mode,
-                           conversation_id: msg.dataset.conv || convId, turn: +msg.dataset.turn || null }) })
-    .catch(() => {});
+  msg.querySelector(".fb-why")?.remove();
+  if (rating === "down") msg.querySelector(".fb").insertAdjacentHTML("afterend", whyHtml(msg));
+  await sendFeedback(msg, { rating });
 });
+
+// Důvod 👎 – „správný dokument, špatná informace“ nabídne zeptat se znovu důkladně jen v tom dokumentu
+const REASONS = [["wrong_info", "Správný dokument, špatná informace"], ["wrong_doc", "Špatný dokument"],
+                 ["missing", "Odpověď chybí, ale v dokumentech je"], ["other", "Jiné"]];
+function sendFeedback(msg, extra) {
+  return api("/api/feedback", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ question: msg.dataset.question, answer: msg.dataset.answer, mode: msg.dataset.mode,
+                           conversation_id: msg.dataset.conv || convId, turn: +msg.dataset.turn || null, rating: "down", ...extra }) })
+    .catch(() => {});
+}
+function whyHtml(msg) {
+  const docs = [...new Set((msg._cites || []).filter(c => !c.card).map(c => c.source))];
+  const pick = docs.length > 1
+    ? `<select class="why-doc">${docs.map(d => `<option>${esc(d)}</option>`).join("")}</select>`
+    : docs.length ? `<b class="why-doc-one">${esc(docs[0])}</b>` : "";
+  return `<div class="fb-why"><small>Co bylo špatně?</small>` +
+    `<div class="chips">${REASONS.map(([k, l]) => `<button type="button" data-reason="${k}">${l}</button>`).join("")}</div>` +
+    `<div class="why-info" hidden>` + (docs.length
+      ? `<div class="row"><small>Dokument:</small>${pick}` +
+        `<button type="button" class="retry" title="Stejná otázka znovu jen v tomto dokumentu, důkladně (projde ho celý / dohledá okolí); model ví, že předchozí odpověď byla chybná.">🔬 Zkusit znovu v tomto dokumentu</button></div>`
+      : `<small>Odpověď necituje žádný dokument – zkuste 🔎 u dokumentu v seznamu.</small>`) + `</div>` +
+    `<textarea class="why-comment" placeholder="Co mělo být správně? (nepovinné)"></textarea>` +
+    `<div class="row"><button type="button" class="why-send">Odeslat</button><small class="why-ok"></small></div></div>`;
+}
+function whyState(box) {
+  const doc = box.querySelector(".why-doc")?.value || box.querySelector(".why-doc-one")?.textContent || null;
+  return { reason: box.querySelector(".chips button.on")?.dataset.reason || null, document: doc,
+           comment: box.querySelector(".why-comment").value.trim() || null };
+}
+$("messages").addEventListener("click", async e => {
+  const box = e.target.closest?.(".fb-why"); if (!box) return;
+  const msg = box.closest(".msg");
+  const chip = e.target.closest(".chips button");
+  if (chip) {
+    box.querySelectorAll(".chips button").forEach(b => b.classList.toggle("on", b === chip));
+    box.querySelector(".why-info").hidden = chip.dataset.reason !== "wrong_info";
+    return;
+  }
+  if (e.target.closest(".why-send")) {
+    const st = whyState(box);
+    await sendFeedback(msg, { ...st, document: st.reason === "wrong_info" ? st.document : null });
+    box.querySelector(".why-ok").textContent = "Díky, uloženo.";
+    return;
+  }
+  if (e.target.closest(".retry")) {
+    const st = whyState(box);
+    if (!st.document || busy) return;
+    sendFeedback(msg, { ...st, reason: "wrong_info" });
+    box.querySelector(".why-ok").textContent = "Uloženo, ptám se znovu…";
+    retryInDocument(msg.dataset.question, msg.dataset.answer, st.document);
+  }
+});
+// Stejná otázka znovu: jen v daném dokumentu, důkladně, s poznámkou o chybné předchozí odpovědi
+async function retryInDocument(question, wrongAnswer, doc) {
+  busy = true; autosize();
+  addMessage("user", render(question) + `<span class="scoped-note">↻ znovu, důkladně jen v: ${esc(doc)} (předchozí odpověď byla chybná)</span>`);
+  const pending = addMessage("bot", TYPING);
+  const extra = { source: doc, depth: "thorough", doc_scan: "auto", explore: "llm", retry_of: wrongAnswer };
+  try {
+    const res = $("stream").checked ? await askStream(question, pending, extra)
+      : await api("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: chatBody(question, extra) });
+    pending.innerHTML = render(res.answer, res.citations) + checkHtml(res) + queryHtml(res.query) + sourcesHtml(res) + feedbackHtml() + followupsHtml(res.followups);
+    pending.dataset.question = question; pending.dataset.answer = res.answer; pending.dataset.mode = res.mode;
+    pending._cites = res.citations || [];
+    if (res.conversation) { pending.dataset.turn = res.conversation.turn; loadHistory(); }
+    history.push({ role: "user", content: question }, { role: "assistant", content: res.answer, sources: citedSources(res.answer, res.citations) });
+  } catch (err) { pending.className = "msg error"; pending.textContent = "Chyba: " + err.message; }
+  busy = false; autosize();
+}
 
 
 // =============================================================================
@@ -1149,7 +1415,7 @@ document.addEventListener("click", e => {
 
 window.ME.then(r => { if (r.user) $("who").innerHTML = esc(r.user) +
   (r.role_label ? ` <span class="role-badge">${esc(r.role_label)}</span>` : ""); });
-restoreSettings();
+restoreSettings(); syncDepth();
 loadDocs();
 loadConfig().then(updatePill);
 loadHistory();

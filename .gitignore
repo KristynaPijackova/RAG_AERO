@@ -25,3 +25,7 @@ __pycache__/
 *.xlsx
 *.pdf
 pristup_aplikace.txt
+
+# Vygenerované výstupy srovnání extrakce PDF
+rag-app/eval/pdf_extrakce/out/
+rag-app/eval/pdf_extrakce/zvyrazneni_nahled/

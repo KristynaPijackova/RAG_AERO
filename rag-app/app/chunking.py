@@ -31,6 +31,7 @@ class Document:
     title: str
     doc_type: str | None = None
     date: str | None = None                      # ISO 8601, např. 2025-03-01T00:00:00Z
+    meta: dict = field(default_factory=dict)     # karta dokumentu z úvodní strany (app/doc_meta.py)
 
 
 @dataclass
@@ -75,18 +76,24 @@ def extract(filename: str, data: bytes, doc_type: str | None = None, extractor: 
     """Vytáhne text a metadata. PDF po stranách, ostatní formáty jako jedna „strana“.
     U DOCX se nadpisy (styly Heading/Nadpis) převedou na markdown `#`, aby šlo dělit podle nadpisů.
 
-    `extractor` (výchozí `RAG_EXTRACTOR`): basic | docintel | auto – viz config.py a docintel.py.
-    S Document Intelligence jde zpracovat i skeny a obrázky (PNG, JPG, TIFF)."""
-    from . import docintel
+    `extractor` (výchozí `RAG_EXTRACTOR`): basic | cu | docintel | auto – viz config.py, cu.py a docintel.py.
+    S Content Understanding (nebo Document Intelligence) jde zpracovat i skeny a obrázky (PNG, JPG, TIFF)."""
+    from . import cu, docintel
     name = filename.lower()
     mode = extractor or cfg.EXTRACTOR
     date: datetime | None = None
+    if mode == "cu" and not cu.available():
+        raise ValueError("Extrakce cu vyžaduje AZURE_CU_ENDPOINT (Content Understanding není nastavený)")
     if mode == "docintel" and not docintel.available():
         raise ValueError("Extrakce docintel vyžaduje AZURE_DOCINTEL_ENDPOINT (Document Intelligence není nastavená)")
-    if name.endswith(docintel.IMAGE_TYPES) or (mode == "docintel" and name.endswith((".pdf", ".docx"))):
-        if not docintel.available():
-            raise ValueError("Obrázky jde zpracovat jen přes Document Intelligence (AZURE_DOCINTEL_ENDPOINT)")
-        return Document(source=filename, pages=docintel.extract_pages(data), title=_title(filename),
+    layout = mode if mode in ("cu", "docintel") else None
+    if name.endswith(cu.IMAGE_TYPES) and not layout:
+        layout = ocr_engine()
+        if not layout:
+            raise ValueError("Obrázky jde zpracovat jen přes Content Understanding / Document Intelligence "
+                             "(AZURE_CU_ENDPOINT nebo AZURE_DOCINTEL_ENDPOINT)")
+    if layout and name.endswith((".pdf", ".docx") + cu.IMAGE_TYPES):
+        return Document(source=filename, pages=_layout_pages(layout, filename, data), title=_title(filename),
                         doc_type=doc_type or guess_doc_type(filename))
     if name.endswith(".pdf"):
         from pypdf import PdfReader
@@ -133,11 +140,12 @@ def extract(filename: str, data: bytes, doc_type: str | None = None, extractor: 
         pages = [(1, data.decode("utf-8", errors="replace"))]
     else:
         raise ValueError("Podporované formáty: PDF, DOCX, TXT, MD, CSV"
-                         + (" a obrázky" if docintel.available() else ""))
+                         + (" a obrázky" if ocr_engine() else ""))
 
-    # auto: PDF bez textové vrstvy (sken) → OCR přes Document Intelligence, pokud je nastavená
-    if mode == "auto" and name.endswith(".pdf") and docintel.available() and not any(t.strip() for _, t in pages):
-        pages = docintel.extract_pages(data)
+    # auto: PDF bez textové vrstvy (sken) → OCR přes Content Understanding (příp. Document Intelligence)
+    if mode == "auto" and name.endswith(".pdf") and ocr_engine() and not any(t.strip() for _, t in pages):
+        return Document(source=filename, pages=_layout_pages(ocr_engine(), filename, data), title=_title(filename),
+                        doc_type=doc_type or guess_doc_type(filename), date=_iso(date))
 
     if cfg.STRIP_REPEATED:
         pages, stats = clean_pages(pages)
@@ -146,6 +154,17 @@ def extract(filename: str, data: bytes, doc_type: str | None = None, extractor: 
                      filename, stats["removed_lines"], stats["toc_lines"])
     return Document(source=filename, pages=pages, title=_title(filename),
                     doc_type=doc_type or guess_doc_type(filename), date=_iso(date))
+
+
+def ocr_engine() -> str | None:
+    """Služba pro skeny a obrázky: Content Understanding (levnější, lepší tabulky), jinak Document Intelligence."""
+    from . import cu, docintel
+    return "cu" if cu.available() else "docintel" if docintel.available() else None
+
+
+def _layout_pages(engine: str, filename: str, data: bytes) -> list[tuple[int, str]]:
+    from . import cu, docintel
+    return cu.extract_pages(data, filename) if engine == "cu" else docintel.extract_pages(data)
 
 
 def extract_pages(filename: str, data: bytes) -> list[tuple[int, str]]:

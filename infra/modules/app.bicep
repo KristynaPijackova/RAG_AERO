@@ -31,6 +31,8 @@ param storageBlobEndpoint string
 param keyVaultUri string
 @description('Endpoint Cosmos DB pro historii konverzací (prázdné = historie jen v paměti aplikace).')
 param cosmosEndpoint string = ''
+@description('Foundry/AIServices endpoint pro Document Intelligence a Content Understanding (prázdné = bez nich)')
+param docIntelEndpoint string = ''
 
 @description('Image webu. Napoprvé placeholder z MCR (ACR je zatím prázdné), pak <acr>.azurecr.io/web:tag')
 param webImage string = 'mcr.microsoft.com/k8se/quickstart:latest'
@@ -69,6 +71,18 @@ param authAdminKvName string = ''
 @description('Název secretu v Key Vaultu s hodnotou AUTH_USER. Vyplněné = přednost před authUser.')
 param authUserKvName string = ''
 
+// SharePoint scraper (app/sharepoint.py): app registrace s client secretem, Microsoft Graph Sites.Selected.
+// Secret se čte z Key Vaultu (stejný jako u přihlášení: ssoKeyVaultUri, výchozí Key Vault prostředí).
+@description('Client ID app registrace pro čtení SharePointu. Prázdné = scraper vypnutý.')
+param spClientId string = ''
+@description('Tenant ID app registrace pro SharePoint. Prázdné = tenant, do kterého se nasazuje.')
+param spTenantId string = ''
+@secure()
+param spClientSecret string = ''
+@description('Název secretu v Key Vaultu s client secretem pro SharePoint (přednost před spClientSecret).')
+#disable-next-line secure-secrets-in-params // je to jen název secretu, ne hodnota
+param spClientSecretKvName string = ''
+
 @description('Volitelně omezit web jen na tyto IP rozsahy (např. firemní egress). Prázdné = bez omezení, ochrana jen Entra ID.')
 param allowedIpRanges array = []
 
@@ -89,6 +103,15 @@ var ssoEnv = [
     : { name: 'SSO_TENANT_ID', secretRef: 'sso-tenant-id' }
   { name: 'SSO_CLIENT_SECRET', secretRef: 'sso-client-secret' }
 ]
+var spEnabled = !empty(spClientId)
+var spSecrets = spEnabled ? [ empty(spClientSecretKvName)
+    ? { name: 'sp-client-secret', value: spClientSecret }
+    : { name: 'sp-client-secret', keyVaultUrl: '${ssoKvUrl}${spClientSecretKvName}', identity: appIdentityId } ] : []
+var spEnv = spEnabled ? [
+  { name: 'SP_CLIENT_ID', value: spClientId }
+  { name: 'SP_TENANT_ID', value: empty(spTenantId) ? tenant().tenantId : spTenantId }
+  { name: 'SP_CLIENT_SECRET', secretRef: 'sp-client-secret' }
+] : []
 // Role (AUTH_ADMIN / AUTH_USER) buď přímo, nebo z Key Vaultu: Container App secret s keyVaultUrl → env secretRef.
 // Hodnotu čte managed identita aplikace (Key Vault Secrets User). Bez verze v URL se změna v KV načte
 // do ~30 min, do aplikace se dostane až po restartu revize (env se čte při startu kontejneru).
@@ -203,6 +226,8 @@ var commonEnv = [
   { name: 'AZURE_KEY_VAULT_URI', value: keyVaultUri }
   { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: appInsightsConnectionString }
   { name: 'AZURE_COSMOS_ENDPOINT', value: cosmosEndpoint }
+  { name: 'AZURE_DOCINTEL_ENDPOINT', value: docIntelEndpoint }
+  { name: 'AZURE_CU_ENDPOINT', value: docIntelEndpoint }
 ]
 
 var ipRules = [for (cidr, i) in allowedIpRanges: {
@@ -239,7 +264,7 @@ resource web 'Microsoft.App/containerApps@2024-03-01' = {
           identity: appIdentityId
         }
       ]
-      secrets: authEnabled ? concat(ssoSecrets, roleSecrets) : []
+      secrets: concat(authEnabled ? concat(ssoSecrets, roleSecrets) : [], spSecrets)
     }
     template: {
       containers: [
@@ -247,7 +272,7 @@ resource web 'Microsoft.App/containerApps@2024-03-01' = {
           name: 'web'
           image: webImage
           resources: { cpu: json('0.5'), memory: '1Gi' }
-          env: concat(commonEnv, authEnv, deployApi ? [ { name: 'API_BASE_URL', value: 'http://ca-${prefix}-api' } ] : [])
+          env: concat(commonEnv, authEnv, spEnv, deployApi ? [ { name: 'API_BASE_URL', value: 'http://ca-${prefix}-api' } ] : [])
         }
       ]
       scale: { minReplicas: 1, maxReplicas: 3 }

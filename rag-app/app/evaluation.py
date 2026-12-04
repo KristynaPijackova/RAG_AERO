@@ -42,6 +42,7 @@ from pathlib import Path
 
 from . import azure_clients as az
 from . import config as cfg
+from . import prompty
 
 log = logging.getLogger("rag")
 
@@ -224,7 +225,7 @@ def decompose(rubric: str) -> tuple[list[str], str]:
     if not rubric.strip():
         return [], "prázdná"
     try:
-        raw = az.chat([{"role": "system", "content": DECOMPOSE_PROMPT}, {"role": "user", "content": rubric}],
+        raw = az.chat([{"role": "system", "content": prompty.get("eval_decompose")}, {"role": "user", "content": rubric}],
                       max_completion_tokens=2000, deployment=az.JUDGE_DEPLOYMENT or None)
         m = re.search(r"\{.*\}", raw, re.DOTALL)
         items = [str(x).strip() for x in json.loads(m.group(0)).get("body", [])] if m else []
@@ -269,7 +270,7 @@ def judge(question: str, items: list[str], context: str, answer: str, verdict: s
     body = (f"OTÁZKA: {question}\n\nBODY OSNOVY:\n" + "\n".join(f"{i}. {t}" for i, t in enumerate(items, 1)) +
             (f"\n\nOČEKÁVANÝ VÝROK: {verdict}" if verdict else "") +
             f"\n\nÚRYVKY:\n{context[:cfg.EVAL_CONTEXT_CHARS]}\n\nODPOVĚĎ:\n{answer}")
-    raw = az.chat([{"role": "system", "content": JUDGE_PROMPT}, {"role": "user", "content": body}],
+    raw = az.chat([{"role": "system", "content": prompty.get("eval_judge")}, {"role": "user", "content": body}],
                   max_completion_tokens=3000, deployment=az.JUDGE_DEPLOYMENT or None)
     m = re.search(r"\{.*\}", raw, re.DOTALL)
     if not m:
@@ -539,15 +540,51 @@ def delete_set(sid: str, st=None) -> bool:
     meta = load_set(sid, st)
     if not meta:
         return False
-    st.delete(meta["original"])
+    if meta.get("original"):                     # sada založená ze zpětné vazby originál nemá
+        st.delete(meta["original"])
     st.delete(f"sady/{sid}.json")
     return True
+
+
+FEEDBACK_SET = "zpetna-vazba"
+
+
+def add_scenario(sid: str | None, question: str, source_text: str = "", rubric: str = "", note: str = "",
+                 origin: dict | None = None, st=None) -> dict:
+    """Přidá otázku do sady (bez sid → sada „Zpětná vazba“, založí se sama). Vrací {"set", "id"}.
+    Stejný tvar jako řádek z XLSX (parse_scenarios); osnova se rozloží na body při běhu / tlačítkem."""
+    st = st or store()
+    question = " ".join((question or "").split())
+    if not question:
+        raise ValueError("Chybí otázka")
+    sid = sid or FEEDBACK_SET
+    meta = open_set(sid, st)
+    if meta is None:
+        if sid != FEEDBACK_SET:
+            raise ValueError(f"Sada {sid} neexistuje")
+        meta = {"id": sid, "filename": "Zpětná vazba (👎 z chatu)", "original": "", "uploaded": _now(),
+                "count": 0, "columns": {}, "warnings": [], "scenarios": []}
+    scen = meta.setdefault("scenarios", [])
+    if any(s["question"].strip().lower() == question.lower() for s in scen):
+        raise ValueError("Stejná otázka už v sadě je")
+    nums = [int(s["id"]) for s in scen if str(s.get("id", "")).isdigit()]
+    qid = str(max(nums, default=0) + 1)
+    sources = parse_sources(source_text)
+    typ = detect_type(question, rubric, sources)
+    scen.append({"id": qid, "question": question, "source_text": source_text.strip(), "sources": sources,
+                 "rubric": rubric.strip(), "type": typ, "verdict": expected_verdict(rubric) if typ == "ano_ne" else None,
+                 "facts": [], "follow_up": None, "note": note.strip(), "items": [], "items_source": None, "row": None,
+                 **({"origin": origin} if origin else {})})
+    meta["count"] = len(scen)
+    meta["updated"] = _now()
+    save_set_meta(meta, st)
+    return {"set": sid, "set_name": meta.get("filename") or sid, "id": qid}
 
 
 def indexed_sources() -> set[str]:
     from . import rag
     try:
-        return {d["name"] for d in rag.list_documents()}
+        return {d["name"] for d in rag.list_documents(with_meta=False)}
     except Exception:
         return set()
 
@@ -568,7 +605,7 @@ def missing_documents(scenarios: list[dict], indexed: set[str]) -> list[dict]:
 # =============================================================================
 
 SEARCH_PARAMS = ("mode", "top_k", "rewrite", "vector_weight", "min_reranker_score", "expand_refs", "neighbors",
-                 "llm_rerank_on", "answer_check")
+                 "llm_rerank_on", "answer_check", "explore", "depth", "doc_scan")
 
 
 def create_run(sid: str, params: dict | None = None, label: str = "", judge_on: bool = True, limit: int | None = None,
@@ -653,7 +690,7 @@ def execute_run(rid: str, st=None) -> dict:
             res = None
             try:
                 with az.usage_meter() as u:
-                    res = rag.answer(s["question"], history, debug=True, **params)
+                    res = rag.answer(s["question"], history, debug=True, followups=0, **params)
                 usage["answer"] = u["prompt"] + u["completion"]
                 judged = None
                 if run["judge"]:

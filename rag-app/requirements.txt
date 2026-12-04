@@ -10,3 +10,7 @@ tiktoken>=0.7,<1
 openpyxl>=3.1,<4
 msal>=1.31,<2
 itsdangerous>=2.2,<3
+pyyaml>=6,<7
+tzdata>=2024.1   # časové pásmo Europe/Prague pro statistiky (zoneinfo)
+pdfplumber>=0.11,<0.12   # změny v předpisu (app/zmeny.py): zvýraznění a anotace v PDF, MIT; náhled stránek přes pypdfium2
+numpy>=1.26,<3      # shlukování otázek do témat (statistiky)

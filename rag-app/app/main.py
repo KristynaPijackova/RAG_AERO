@@ -7,6 +7,7 @@ import html
 import json
 import logging
 import re
+import time
 from contextlib import asynccontextmanager
 from urllib.parse import urlencode
 from pathlib import Path
@@ -21,7 +22,7 @@ from . import auth
 from . import azure_clients as az
 from . import config as cfg
 from . import rag
-from . import chunk_preview, history, nahled, trenink
+from . import chunk_preview, history, nahled, prompty, trenink
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("rag")
@@ -53,6 +54,20 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 OPEN_PATHS = {"/api/health"}           # pro kontroly dostupnosti
 ADMIN = [Depends(auth.require_admin)]
 app.include_router(auth.router)        # /auth/login, /auth/callback, /auth/logout, /auth/odhlaseno
+
+# SharePoint → Blob Storage (app/sharepoint.py): /api/sharepoint/* jen pro Admin, stránka /sharepoint
+from . import sharepoint  # noqa: E402
+app.include_router(sharepoint.router)
+
+# Změny v předpisu (app/zmeny.py, app/zmeny_api.py): detekce vyznačených změn, kontrola a schválení, stránka /zmeny.
+# Upravovat smí oba role (zapisuje jen do _rag-zmeny/ v úložišti, index nemění), schvaluje jen Admin.
+from . import zmeny_api  # noqa: E402
+app.include_router(zmeny_api.router)
+
+# Graf vazeb mezi předpisy (app/graph.py): odkazy, přílohy, dopad změny – stránka /vazby, /api/graph*
+# Volitelný modul: ve verzi bez grafu (bez app/graph.py) stránka /vazby a /api/graph* nejsou.
+if graph := rag._graph():
+    app.include_router(graph.router)
 
 _NO_ROLE_HTML = """<!doctype html><meta charset="utf-8"><title>Přístup odepřen</title>
 <body style="font:16px/1.6 system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 16px">
@@ -115,17 +130,51 @@ class ChatRequest(BaseModel):
     neighbors: int | None = Field(default=None, ge=0, le=3)    # sousední úseky ± N k nalezeným
     llm_rerank: bool | None = None         # přeřadit kandidáty chat modelem (0–3) a vyřadit nesouvisející
     answer_check: Literal["off", "flag", "fix"] | None = None   # kontrola odpovědi proti úryvkům
+    # Opakování po 👎 „správný dokument, špatná informace“: předchozí (chybná) odpověď → model hledá jinou informaci
+    retry_of: str | None = Field(default=None, max_length=8000)
+    followups: int | None = Field(default=None, ge=0, le=5)   # počet návrhů navazujících otázek; 0 = nenavrhovat
+    depth: Literal["fast", "thorough"] | None = None   # ⚡ rychlé (bez smyček) / 🔬 důkladné (dohledávání, celý dokument)
+    explore: Literal["off", "cut", "llm"] | None = None   # dohledat okolí useknutých / neúplných úryvků
+    doc_scan: Literal["auto", "off"] | None = None   # se `source`: projít celý dokument, když se vejde do kontextu
     conversation_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{8,64}$")   # uložit do historie
+    # Osobní test promptů (stránka /prompty → „Testovat jen u mě“): {klíč: text}, platí jen pro tento dotaz
+    prompts: dict[str, str] | None = Field(default=None, max_length=20)
+
+
+class ExportRequest(BaseModel):
+    question: str = Field(max_length=4000)
+    answer: str = Field(max_length=60000)
+    citations: list[dict] = Field(default_factory=list, max_length=60)
+    warnings: list[str] = Field(default_factory=list, max_length=20)
 
 
 class FeedbackRequest(BaseModel):
     question: str
     answer: str
     rating: Literal["up", "down"]
-    comment: str | None = None
+    comment: str | None = Field(default=None, max_length=2000)
+    # Důvod 👎: wrong_info = správný dokument, špatná/neúplná informace; wrong_doc = špatný dokument;
+    # missing = odpověď chybí, i když v dokumentech je; other = jiné (komentář)
+    reason: Literal["wrong_info", "wrong_doc", "missing", "other"] | None = None
+    document: str | None = Field(default=None, max_length=300)   # u wrong_info: který dokument je správný
     mode: str | None = None
     conversation_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{8,64}$")
     turn: int | None = Field(default=None, ge=1)
+
+
+class DocMetaRequest(BaseModel):
+    """Ruční oprava karty dokumentu (prázdné pole = ponechat automaticky vytažené)."""
+    code: str | None = Field(default=None, max_length=80)
+    title: str | None = Field(default=None, max_length=300)
+    summary: str | None = Field(default=None, max_length=3000)
+    scope: str | None = Field(default=None, max_length=1000)
+    owner: str | None = Field(default=None, max_length=300)
+    approved_by: str | None = Field(default=None, max_length=300)
+    valid_from: str | None = Field(default=None, max_length=30)
+    version: str | None = Field(default=None, max_length=60)
+    replaces: list[str] | str | None = None
+    keywords: list[str] | str | None = None
+    abbreviations: dict[str, str] | str | None = None    # {"SeMS": "…"} nebo text „ZKR = význam“ po řádcích
 
 
 class ReindexRequest(BaseModel):
@@ -154,7 +203,7 @@ def _history_user(request: Request) -> str | None:
 
 def _settings(req) -> dict:
     return {k: getattr(req, k) for k in ("mode", "top_k", "rewrite", "expand_refs", "neighbors", "llm_rerank",
-                                         "answer_check", "source") if getattr(req, k, None) not in (None, "")}
+                                         "answer_check", "source", "doc_scan", "explore", "depth", "retry_of") if getattr(req, k, None) not in (None, "")}
 
 
 def _save(request: Request, req, result: dict) -> dict | None:
@@ -195,9 +244,9 @@ def config():
     except Exception:
         log.exception("doc types")
         doc_types = []
-    from . import chunkers, docintel
+    from . import chunkers, cu, docintel
     return {"index": az.SEARCH_INDEX, "chat": az.CHAT_DEPLOYMENT, "embedding": az.EMBEDDING_DEPLOYMENT,
-            "doc_types": doc_types, "strategies": chunkers.describe(), "docintel": docintel.available(),
+            "doc_types": doc_types, "strategies": chunkers.describe(), "docintel": docintel.available(), "cu": cu.available(),
             **cfg.as_dict()}
 
 
@@ -216,6 +265,58 @@ def documents():
         return rag.list_documents()
     except Exception as e:
         log.exception("list documents")
+        raise HTTPException(502, str(e))
+
+
+@app.get("/api/documents/search")
+def documents_search(q: str = Query("", max_length=500), doc_type: str | None = None,
+                     top: int = Query(20, ge=1, le=100)):
+    """Vyhledávání dokumentů podle karty z úvodní strany (název, číslo, o čem je, rozsah, garant, klíčová slova).
+    Bez `q` vrátí katalog všech dokumentů s kartou."""
+    try:
+        return rag.search_documents(q, top=top, doc_type=doc_type or None)
+    except Exception as e:
+        log.exception("search documents")
+        raise HTTPException(502, str(e))
+
+
+@app.get("/api/abbreviations")
+def abbreviations(q: str = Query("", max_length=100)):
+    """Slovník zkratek ze všech dokumentů: [{abbr, meanings: [{meaning, sources}]}], `q` = filtr."""
+    try:
+        ql = q.strip().lower()
+        return [{"abbr": a, "meanings": items} for a, items in sorted(rag.glossary().items(), key=lambda x: x[0].lower())
+                if not ql or ql in a.lower() or any(ql in x["meaning"].lower() for x in items)]
+    except Exception as e:
+        log.exception("abbreviations")
+        raise HTTPException(502, str(e))
+
+
+@app.post("/api/documents/meta/refresh", dependencies=ADMIN)
+def documents_meta_refresh(name: str | None = Query(None), force: bool = Query(False)):
+    """Doplní karty dokumentů z úvodní strany do indexu bez přeindexování (všem, nebo jen `name`).
+    force=true znovu zavolá model i u dokumentů, které už kartu mají uloženou."""
+    try:
+        return rag.refresh_meta(name or None, force=force)
+    except Exception as e:
+        log.exception("refresh meta")
+        raise HTTPException(502, str(e))
+
+
+@app.put("/api/documents/{name}/meta", dependencies=ADMIN)
+def document_meta_save(name: str, req: DocMetaRequest):
+    """Ruční oprava karty dokumentu. Uloží se do _rag-meta/ v úložišti (přežije přeindexování) a hned
+    se propíše do indexu (pole u všech úseků + nová karta)."""
+    from . import doc_meta
+    try:
+        meta = doc_meta.save_manual(name, req.model_dump())
+        res = rag.update_meta(name, meta)
+        rag.invalidate_glossary()
+        return {**res, "meta": meta}
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    except Exception as e:
+        log.exception("save meta %s", name)
         raise HTTPException(502, str(e))
 
 
@@ -310,8 +411,10 @@ def document_text(name: str):
 @app.delete("/api/documents/{name}", dependencies=ADMIN)
 def delete_document(name: str):
     try:
+        from . import doc_meta
         removed = rag.delete_source(name)
         az.delete_blob(name)
+        doc_meta.delete_stored(name)
         return {"file": name, "deleted_chunks": removed}
     except Exception as e:
         log.exception("delete %s", name)
@@ -319,8 +422,11 @@ def delete_document(name: str):
 
 
 def _chat_params(req: ChatRequest) -> dict:
+    source = (req.source or "").strip() or None
     return {"mode": req.mode, "top_k": req.top_k,
-            "filter": rag.build_filter(doc_type=req.doc_type, source=(req.source or "").strip() or None),
+            "filter": rag.build_filter(doc_type=req.doc_type, source=source),
+            "source": source, "doc_scan": req.doc_scan, "explore": req.explore, "depth": req.depth,
+            "retry_of": req.retry_of, "followups": req.followups,
             "debug": req.debug, "rewrite": req.rewrite, "vector_weight": req.vector_weight,
             "min_reranker_score": req.min_reranker_score, "expand_refs": req.expand_refs,
             "neighbors": req.neighbors, "llm_rerank_on": req.llm_rerank,
@@ -331,13 +437,18 @@ def _chat_params(req: ChatRequest) -> dict:
 def chat(req: ChatRequest, request: Request):
     if not req.question.strip():
         raise HTTPException(400, "Prázdná otázka")
+    t0 = time.perf_counter()
     try:
-        result = rag.answer(req.question.strip(), req.history, **_chat_params(req))
+        with az.usage_meter() as usage, prompty.override(prompty.clean_overrides(req.prompts)):
+            result = rag.answer(req.question.strip(), req.history, **_chat_params(req))
     except Exception as e:
         log.exception("chat")
         raise HTTPException(502, str(e))
+    ms = round(1000 * (time.perf_counter() - t0))
+    result["_ops"] = {"usage": usage, "timing": {"total_ms": ms, "first_ms": ms}}
     if (saved := _save(request, req, result)):
         result["conversation"] = saved
+    result.pop("_ops", None)
     return result
 
 
@@ -348,11 +459,21 @@ def chat_stream(req: ChatRequest, request: Request):
         raise HTTPException(400, "Prázdná otázka")
 
     def events():
+        t0 = time.perf_counter()
+        ms = lambda: round(1000 * (time.perf_counter() - t0))                       # noqa: E731
+        usage = az.new_usage()                                    # tokeny všech volání modelů pro tuto odpověď
+        timing: dict = {}                                         # search_ms = zdroje, first_ms = první text, total_ms
         try:
-            acc = {"answer": "", "citations": [], "mode": ""}       # pro uložení do historie po dokončení
-            for event in rag.answer_stream(req.question.strip(), req.history, **_chat_params(req)):
+            acc = {"answer": "", "citations": [], "mode": "", "_ops": {"usage": usage, "timing": timing}}
+            prompty.set_overrides(prompty.clean_overrides(req.prompts))   # az.metered převezme kontext i s nimi
+            for event in az.metered(rag.answer_stream(req.question.strip(), req.history, **_chat_params(req)), usage):
                 t = event.get("type")
+                if t == "delta" and "first_ms" not in timing:
+                    timing["first_ms"] = ms()
+                elif t == "done":
+                    timing["total_ms"] = ms()
                 if t == "meta":
+                    timing["search_ms"] = ms()
                     acc.update(citations=event.get("citations", []), mode=event.get("mode", ""), query=event.get("query"))
                 elif t == "delta":
                     acc["answer"] += event.get("text", "")
@@ -360,6 +481,8 @@ def chat_stream(req: ChatRequest, request: Request):
                     acc["answer"] = event.get("text", "")
                 elif t == "check":
                     acc["check"] = {k: v for k, v in event.items() if k != "type"}
+                elif t == "followups":
+                    acc["followups"] = event.get("items") or []
                 elif t == "done" and (saved := _save(request, req, acc)):
                     yield json.dumps({"type": "saved", "conversation": saved}, ensure_ascii=False) + "\n"
                 yield json.dumps(event, ensure_ascii=False, default=str) + "\n"
@@ -480,6 +603,15 @@ class EvalRunRequest(BaseModel):
     answer_check: Literal["off", "flag", "fix"] | None = None
 
 
+class EvalFromFeedbackRequest(BaseModel):
+    key: str = Field(max_length=300)                       # z GET /api/eval/feedback
+    set_id: str | None = Field(default=None, max_length=80)  # prázdné = sada „Zpětná vazba“
+    question: str = Field(min_length=3, max_length=2000)
+    source_text: str = Field(default="", max_length=1000)  # předpis, např. „LP-SD-001E/2021 Provoz na ploše“
+    rubric: str = Field(default="", max_length=4000)       # co má správná odpověď obsahovat
+    note: str = Field(default="", max_length=1000)
+
+
 class EvalItemsRequest(BaseModel):
     items: list[str] = Field(max_length=20)
 
@@ -507,6 +639,25 @@ def eval_template():
     from . import evaluation
     return Response(evaluation.template_xlsx(), media_type=XLSX,
                     headers={"Content-Disposition": "attachment; filename=sablona_testovacich_scenaru.xlsx"})
+
+
+@app.get("/api/eval/feedback", dependencies=ADMIN)
+def eval_feedback(limit: int = Query(100, ge=1, le=500)):
+    """Odpovědi hodnocené 👎 napříč uživateli – kandidáti na testovací scénáře (bez jmen uživatelů)."""
+    try:
+        return {"items": history.feedback_candidates(limit), "backend": history.backend()}
+    except Exception as e:
+        log.exception("eval feedback")
+        raise HTTPException(502, str(e))
+
+
+@app.post("/api/eval/feedback", dependencies=ADMIN)
+def eval_feedback_add(req: EvalFromFeedbackRequest):
+    """Kandidát ze zpětné vazby → otázka v evaluační sadě; u záznamu odpovědi se poznamená, kam šla."""
+    res = _eval_call(lambda ev: ev.add_scenario(req.set_id, req.question, req.source_text, req.rubric, req.note,
+                                                origin={"feedback": req.key.partition("|")[2]}))
+    history.mark_in_eval(req.key, {"set": res["set"], "set_name": res["set_name"], "id": res["id"]})
+    return res
 
 
 @app.get("/api/eval/sets")
@@ -649,6 +800,11 @@ def documents_page():
     return FileResponse(STATIC / "dokumenty.html")
 
 
+@app.get("/sharepoint")
+def sharepoint_page():
+    return FileResponse(STATIC / "sharepoint.html")
+
+
 @app.get("/chunking")
 def chunking_page():
     return FileResponse(STATIC / "chunking.html")
@@ -702,6 +858,76 @@ async def chunking_compare(configs: str = Form(...), blob: str | None = Form(Non
         raise HTTPException(502, str(e))
 
 
+# --- Strojová čitelnost předpisů (/citelnost, app/citelnost.py) – nic nezapisuje ------------
+# Zpětná vazba autorům předpisů: posudek jazykového modelu (struktura, tabulky, odkazy, pojmy) + rychlá
+# kontrola pravidly. Smí oba role – dokument nahraný jen pro kontrolu se neukládá.
+
+@app.get("/citelnost")
+def citelnost_page():
+    return FileResponse(STATIC / "citelnost.html")
+
+
+@app.get("/api/citelnost/prompt")
+def citelnost_prompt():
+    """Výchozí pokyny pro model (editovatelné na stránce) a pevný formát odpovědi."""
+    from . import citelnost, cu, docintel
+    # Zdroje textu: uložený Markdown / výchozí extrakce / extraktory z configu (cu/docintel jen když jsou nastavené)
+    sources = [{"value": "auto", "label": "Uložený Markdown, jinak výchozí extrakce (jako indexace)"}]
+    for e in cfg.EXTRACTORS:
+        if e == "auto" or (e == "docintel" and not docintel.available()) or (e == "cu" and not cu.available()):
+            continue
+        sources.append({"value": e, "label": citelnost.SOURCE_LABELS.get(e, e),
+                        "paid": e in ("docintel", "cu")})
+    return {"prompt": prompty.get("citelnost"), "output_format": citelnost.OUTPUT_FORMAT,
+            "max_prompt": citelnost.MAX_PROMPT, "max_context": citelnost.MAX_CONTEXT,
+            "sources": sources, "default_extractor": cfg.EXTRACTOR}
+
+
+@app.post("/api/citelnost")
+async def citelnost_analyze(blob: str | None = Form(None), file: UploadFile | None = File(None),
+                            llm: bool = Form(True), prompt: str | None = Form(None),
+                            context: str | None = Form(None), extractor: str | None = Form(None)):
+    """`prompt` = upravené pokyny pro model (prázdné = výchozí), `context` = doplňující kontext k dokumentu.
+    Platí jen pro tento běh, nikam se neukládají. `extractor` = odkud vzít text: auto (uložený Markdown
+    `_rag-md/`, jinak RAG_EXTRACTOR) | stored | basic | cu | docintel. Originál se nikdy nemění."""
+    from . import citelnost
+    if len(prompt or "") > citelnost.MAX_PROMPT or len(context or "") > citelnost.MAX_CONTEXT:
+        raise HTTPException(422, f"Pokyny max. {citelnost.MAX_PROMPT} a kontext max. {citelnost.MAX_CONTEXT} znaků")
+    extractor = (extractor or "auto").strip()
+    if extractor not in ("auto", "stored", *cfg.EXTRACTORS):
+        raise HTTPException(422, f"Neznámý zdroj textu: {extractor}")
+    try:
+        stored = None
+        if file is not None and file.filename:
+            data = await file.read()
+            if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
+                raise HTTPException(413, f"Soubor je větší než {MAX_UPLOAD_MB} MB")
+            name, doc_type = file.filename, None
+        elif blob:
+            data, _, meta = _blob_or_404(blob)
+            name, doc_type = blob, (meta or {}).get("doctype")
+            if extractor in ("auto", "stored"):
+                stored = citelnost.stored_markdown(blob, data)
+        else:
+            raise HTTPException(422, "Vyberte dokument z úložiště nebo nahrajte soubor")
+        from starlette.concurrency import run_in_threadpool    # volání modelu trvá desítky sekund
+        result = await run_in_threadpool(citelnost.analyze, name, data, doc_type, llm, prompt, context,
+                                         extractor, stored)
+        log.info("CITELNOST %s", json.dumps({"file": name, "score": result["score"], "llm": llm,
+                                            "source": result["document"].get("source", {}).get("kind"),
+                                            "custom_prompt": bool((prompt or "").strip()),
+                                            "context": bool((context or "").strip()),
+                                            "llm_error": result.get("llm_error")}, ensure_ascii=False))
+        return result
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    except Exception as e:
+        log.exception("citelnost")
+        raise HTTPException(502, str(e))
+
+
 # --- Náhled do AI Search (/nahled) – jen čtení --------------------------------------
 
 @app.get("/nahled")
@@ -738,6 +964,17 @@ def nahled_documents(index: str, source: str | None = None, doc_type: str | None
         raise HTTPException(502, str(e))
 
 
+@app.post("/api/export/docx")
+def export_docx(req: ExportRequest):
+    """Odpověď (jak ji ukázal prohlížeč) jako Word – otázka, odpověď, varování, citované zdroje."""
+    from datetime import datetime
+    from . import export
+    data = export.answer_docx(req.question, req.answer, req.citations, warnings=req.warnings)
+    name = f"odpoved_{datetime.now():%Y-%m-%d_%H%M}.docx"
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": f"attachment; filename={name}"})
+
+
 @app.post("/api/feedback")
 def feedback(req: FeedbackRequest, request: Request):
     # Zpětná vazba jde do logu → Log Analytics (dotaz: ContainerAppConsoleLogs_CL | where Log_s has "FEEDBACK")
@@ -746,10 +983,176 @@ def feedback(req: FeedbackRequest, request: Request):
     saved = False
     if (user := _history_user(request)) and req.conversation_id and req.turn:
         try:
-            saved = history.set_rating(user, req.conversation_id, req.turn, req.rating, req.comment)
+            saved = history.set_rating(user, req.conversation_id, req.turn, req.rating, req.comment,
+                                       reason=req.reason, document=req.document)
         except Exception:
             log.exception("hodnocení do historie")
     return {"ok": True, "saved": saved}
+
+
+# --- Statistiky využívání (app/statistiky.py, stránka /statistiky) -------------------
+# Souhrn smí každý přihlášený (jen čísla, bez textů otázek a bez jmen), podrobnosti jen Admin.
+
+@app.get("/statistiky")
+def statistiky_page():
+    return FileResponse(STATIC / "statistiky.html")
+
+
+@app.get("/api/statistiky")
+def statistiky_summary(request: Request, days: int = Query(30, ge=1, le=365)):
+    from . import statistiky
+    try:
+        return statistiky.summary(days, me=_history_user(request))
+    except Exception as e:
+        log.exception("statistiky")
+        raise HTTPException(502, str(e))
+
+
+@app.get("/api/statistiky/admin", dependencies=ADMIN)
+def statistiky_detail(days: int = Query(30, ge=1, le=365), limit: int = Query(200, ge=1, le=1000)):
+    from . import statistiky
+    try:
+        return statistiky.detail(days, limit)
+    except Exception as e:
+        log.exception("statistiky admin")
+        raise HTTPException(502, str(e))
+
+
+@app.get("/api/statistiky/temata", dependencies=ADMIN)
+def statistiky_topics(days: int = Query(30, ge=1, le=365)):
+    """Naposledy spočítaná témata za období (nebo null) – samotný výpočet volá POST."""
+    from . import statistiky
+    return {"result": statistiky.topics_cached(days)}
+
+
+@app.post("/api/statistiky/temata", dependencies=ADMIN)
+def statistiky_topics_compute(days: int = Query(30, ge=1, le=365), k: int | None = Query(None, ge=2, le=30)):
+    """Shlukne otázky za období do témat (embeddingy + k-means, názvy od modelu). Trvá jednotky až desítky sekund."""
+    from . import statistiky
+    try:
+        return {"result": statistiky.topics(days, k)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        log.exception("statistiky témata")
+        raise HTTPException(502, str(e))
+
+
+class PricesRequest(BaseModel):
+    """Ceník z aplikace: {model: [vstup, výstup]} v USD za 1M tokenů; usd_czk prázdné = výchozí kurz."""
+    prices: dict[str, list[float]] = Field(default_factory=dict)
+    usd_czk: float | None = None
+
+
+@app.get("/api/statistiky/cenik", dependencies=ADMIN)
+def prices_get():
+    from . import cenik
+    try:
+        return cenik.describe()
+    except Exception as e:
+        log.exception("ceník")
+        raise HTTPException(502, str(e))
+
+
+@app.put("/api/statistiky/cenik", dependencies=ADMIN)
+def prices_save(req: PricesRequest, request: Request):
+    """Uloží ceník (jen Admin). Cena ve statistikách se počítá podle něj i zpětně."""
+    from . import cenik
+    try:
+        return cenik.save(req.prices, req.usd_czk, user=_user(request))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        log.exception("uložení ceníku")
+        raise HTTPException(502, str(e))
+
+
+@app.delete("/api/statistiky/cenik", dependencies=ADMIN)
+def prices_reset(request: Request):
+    """Vrátí ceník na výchozí hodnoty (config.DEFAULT_PRICES + RAG_PRICES, RAG_USD_CZK)."""
+    from . import cenik
+    try:
+        return cenik.reset(user=_user(request))
+    except Exception as e:
+        log.exception("reset ceníku")
+        raise HTTPException(502, str(e))
+
+
+# --- Prompty (app/prompty.py, stránka /prompty) ----------------------------------------
+# Číst a navrhovat změny smí každý přihlášený, měnit platné prompty pro všechny jen Admin.
+# Osobní test běží v prohlížeči: chat posílá upravené prompty v ChatRequest.prompts.
+
+class PromptSaveRequest(BaseModel):
+    text: str = Field(max_length=prompty.MAX_CHARS + 1000)
+    note: str | None = Field(default=None, max_length=prompty.MAX_MESSAGE)
+
+
+class PromptProposalRequest(BaseModel):
+    key: str = Field(max_length=50)
+    text: str = Field(max_length=prompty.MAX_CHARS + 1000)
+    message: str = Field(default="", max_length=prompty.MAX_MESSAGE)
+    reason: str = Field(max_length=prompty.MAX_MESSAGE)
+
+
+class PromptDecisionRequest(BaseModel):
+    status: Literal["accepted", "rejected"]
+    note: str | None = Field(default=None, max_length=prompty.MAX_MESSAGE)
+    apply: bool = False        # přijmout a rovnou uložit navržený text pro všechny
+
+
+def _prompt_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except KeyError:
+        raise HTTPException(404, "Neznámý prompt nebo návrh")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        log.exception("prompty")
+        raise HTTPException(502, str(e))
+
+
+@app.get("/prompty")
+def prompty_page():
+    return FileResponse(STATIC / "prompty.html")
+
+
+@app.get("/api/prompty")
+def prompty_list():
+    return _prompt_call(prompty.describe)
+
+
+@app.put("/api/prompty/{key}", dependencies=ADMIN)
+def prompty_save(key: str, req: PromptSaveRequest, request: Request):
+    """Uloží prompt pro všechny (jen Admin). Platí hned pro chat; indexační prompty až po přeindexování."""
+    return _prompt_call(prompty.save, key, req.text, user=_user(request), note=req.note)
+
+
+@app.delete("/api/prompty/{key}", dependencies=ADMIN)
+def prompty_reset(key: str, request: Request):
+    return _prompt_call(prompty.reset, key, user=_user(request))
+
+
+@app.post("/api/prompty/navrhy")
+def prompty_propose(req: PromptProposalRequest, request: Request):
+    """Návrh změny promptu správcům (kdokoli přihlášený): text + zpráva + zdůvodnění."""
+    return _prompt_call(prompty.propose, req.key, req.text, req.message, req.reason,
+                        user=_user(request), user_key=_history_user(request))
+
+
+@app.get("/api/prompty/navrhy")
+def prompty_proposals(request: Request):
+    """Admin vidí všechny návrhy, běžný uživatel jen svoje (podle přihlášení / ID prohlížeče)."""
+    if auth.role(request) == auth.ADMIN:
+        return _prompt_call(prompty.proposals)
+    if not (user_key := _history_user(request)):
+        return []
+    return _prompt_call(prompty.proposals, user_key)
+
+
+@app.post("/api/prompty/navrhy/{pid}", dependencies=ADMIN)
+def prompty_decide(pid: str, req: PromptDecisionRequest, request: Request):
+    return _prompt_call(prompty.decide, pid, req.status, req.note, req.apply, user=_user(request))
 
 
 # --- Historie konverzací (app/history.py: Cosmos DB, jinak paměť) -------------------

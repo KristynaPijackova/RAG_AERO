@@ -1,0 +1,3 @@
+docling>=2.50          # open-source extrakce (MIT), stáhne i torch + modely
+requests
+azure-identity         # jen pro extrakce_azure.py s Entra ID (bez klíče)

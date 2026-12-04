@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prompty – RAG chatbot</title>
+<script src="/static/role.js"></script>
+<style>
+  /* Prompty (app/prompty.py): čtení a návrhy pro všechny, osobní test v chatu (localStorage), úprava pro všechny jen Admin */
+  :root {
+    --bg: #ffffff; --side: #f9f9f8; --panel: #ffffff; --hover: #efefed; --text: #1f1f1e; --muted: #6b6b68;
+    --border: #e5e5e2; --bubble: #f2f2f0; --accent: #0b6bcb; --accent-soft: #e8f1fb; --btn: #1f1f1e; --btn-text: #ffffff;
+    --error: #b3261e; --ok: #1a7f37; --warn: #9a6700; --ok-soft: #e3f3e9; --warn-soft: #fff3c4; --err-soft: #fbe0de;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #212121; --side: #171717; --panel: #2a2a2a; --hover: #2f2f2f; --text: #ececec; --muted: #a3a3a3;
+      --border: #383838; --bubble: #303030; --accent: #6cb0f5; --accent-soft: #1f2e40; --btn: #ececec; --btn-text: #171717;
+      --error: #ff8a80; --ok: #56d364; --warn: #e3b341; --ok-soft: #183326; --warn-soft: #3a3214; --err-soft: #3d1f1c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.55 "Segoe UI", system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+  .top { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--side); flex-wrap: wrap; position: sticky; top: 0; z-index: 5; }
+  .logo { width: 30px; height: 30px; border-radius: 8px; background: var(--btn); color: var(--btn-text); display: grid; place-items: center; font-weight: 700; font-size: 14px; }
+  .top h1 { font-size: 16px; margin: 0; flex: 1; }
+  .back { border: 1px solid var(--border); border-radius: 999px; padding: 5px 14px; font-size: 14px; color: var(--text); background: var(--panel); }
+  .back:hover { background: var(--hover); text-decoration: none; }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 22px 16px 80px; display: flex; flex-direction: column; gap: 18px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .card h2 { margin: 0; font-size: 17px; } .card h3 { margin: 0; font-size: 15.5px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 0; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .toc { display: flex; flex-wrap: wrap; gap: 6px; }
+  .toc a { border: 1px solid var(--border); border-radius: 999px; padding: 3px 12px; font-size: 13.5px; color: var(--text); }
+  .toc a:hover { background: var(--hover); text-decoration: none; }
+  section.sec { display: flex; flex-direction: column; gap: 12px; scroll-margin-top: 70px; }
+  section.sec > h2 { margin: 10px 4px 0; font-size: 19px; }
+  section.sec > p { margin: 0 4px; }
+  .prompt { scroll-margin-top: 70px; }
+  .badges { display: flex; flex-wrap: wrap; gap: 6px; }
+  .badge { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--bubble); color: var(--muted); }
+  .badge.app { background: var(--accent-soft); color: var(--accent); }
+  .badge.test { background: var(--warn-soft); color: var(--warn); font-weight: 600; }
+  .badge.json { background: var(--err-soft); color: var(--error); }
+  dl.info { display: grid; grid-template-columns: 150px 1fr; gap: 4px 14px; margin: 0; font-size: 14px; }
+  dl.info dt { color: var(--muted); } dl.info dd { margin: 0; }
+  @media (max-width: 640px) { dl.info { grid-template-columns: 1fr; } dl.info dd { margin-bottom: 6px; } }
+  textarea.ed { width: 100%; min-height: 220px; resize: vertical; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+    background: var(--bg); font: 13px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  textarea.ed.changed { border-color: var(--warn); }
+  .btn { border: 1px solid var(--border); background: var(--panel); border-radius: 10px; padding: 6px 12px; cursor: pointer; font-size: 14px; }
+  .btn:hover { background: var(--hover); } .btn:disabled { opacity: .5; cursor: default; }
+  .btn.primary { background: var(--btn); color: var(--btn-text); border-color: var(--btn); }
+  .btn.test { border-color: var(--warn); }
+  .counter { font-size: 12px; color: var(--muted); margin-left: auto; }
+  .status { font-size: 13px; white-space: pre-line; } .status.err { color: var(--error); } .status.ok { color: var(--ok); }
+  details summary { cursor: pointer; font-size: 13.5px; color: var(--muted); }
+  details pre, .pre { white-space: pre-wrap; background: var(--bubble); border-radius: 10px; padding: 10px 12px; font: 12.5px/1.5 ui-monospace, Consolas, monospace; margin: 6px 0; max-height: 360px; overflow: auto; }
+  .ver { border-top: 1px solid var(--border); padding-top: 6px; margin-top: 6px; }
+  .box { border-radius: 12px; padding: 10px 14px; font-size: 13.5px; } .box.warn { background: var(--warn-soft); } .box.info { background: var(--bubble); }
+  .prop { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+  .prop .cmp { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; } @media (max-width: 760px) { .prop .cmp { grid-template-columns: 1fr; } }
+  .st-new { color: var(--warn); font-weight: 600; } .st-accepted { color: var(--ok); font-weight: 600; } .st-rejected { color: var(--error); font-weight: 600; }
+  dialog { border: 1px solid var(--border); border-radius: 16px; padding: 0; width: min(620px, calc(100vw - 32px)); background: var(--panel); color: var(--text); }
+  dialog::backdrop { background: rgba(0,0,0,.35); }
+  .dlg-body { padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
+  .dlg-body h2 { margin: 0; font-size: 18px; }
+  .dlg-body label { font-size: 13.5px; font-weight: 600; }
+  .dlg-body textarea { width: 100%; min-height: 80px; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; background: var(--bg); resize: vertical; }
+  .dlg-foot { display: flex; gap: 8px; justify-content: flex-end; }
+  mark { background: var(--warn-soft); color: inherit; }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="logo" aria-hidden="true">LP</div>
+  <h1>Prompty – pokyny pro jazykový model</h1>
+  <a class="back" href="/dokumenty">Dokumenty</a>
+  <a class="back" href="/">← Chat</a>
+  <a class="back" href="/auth/logout" data-logout hidden>Odhlásit</a>
+</header>
+
+<main class="wrap">
+  <section class="card">
+    <h2>Jak to funguje</h2>
+    <p class="hint">Aplikace volá jazykový model na více místech – od zpracování nahraného dokumentu přes hledání až po
+      kontrolu odpovědi. Každé volání má svůj prompt (pokyny). Níže jsou seřazené podle toho, jak dokument a dotaz
+      aplikací procházejí. U každého je uvedeno, <b>kde v aplikaci se projeví</b> a <b>co má dělat</b>.</p>
+    <div class="box info user-only">
+      <b>Jako uživatel</b> můžete prompt upravit a <b>🧪 otestovat jen u sebe</b> – chat v tomto prohlížeči pak bude
+      používat váš text, ostatní nic nepoznají. Když je výsledek lepší, pošlete <b>návrh správcům</b> se zprávou
+      a zdůvodněním. Prompty pro zpracování dokumentů a evaluaci nejde testovat osobně (běží mimo chat) – u nich
+      rovnou navrhněte změnu.
+    </div>
+    <div class="box info admin-only">
+      <b>Jako správce</b> můžete prompt <b>uložit pro všechny</b> (platí hned; u promptů pro zpracování dokumentů až po
+      přeindexování), vrátit výchozí znění nebo obnovit některou z předchozích verzí. Návrhy od uživatelů jsou
+      v sekci níže. I vy si můžete změnu nejdřív <b>🧪 otestovat jen u sebe</b>.
+    </div>
+    <div class="box warn" id="testBox" hidden></div>
+    <nav class="toc" id="toc" aria-label="Sekce"></nav>
+  </section>
+
+  <section class="card" id="proposalsCard">
+    <div class="row"><h2 id="propTitle">Návrhy změn</h2><span class="counter" id="propCount"></span></div>
+    <p class="hint admin-only">Návrhy od uživatelů. „Přijmout a použít“ uloží navržený text pro všechny (předchozí znění
+      zůstane v historii verzí). „Přijmout“ bez použití = souhlas, text upravíte sami.</p>
+    <p class="hint user-only">Vaše odeslané návrhy a jak o nich správci rozhodli.</p>
+    <div id="proposals"><p class="hint">Načítám…</p></div>
+  </section>
+
+  <div id="sections"><p class="hint">Načítám prompty…</p></div>
+</main>
+
+<dialog id="propDlg" aria-labelledby="propDlgTitle">
+  <form class="dlg-body" method="dialog" id="propForm">
+    <h2 id="propDlgTitle">Navrhnout změnu správcům</h2>
+    <p class="hint" id="propDlgInfo"></p>
+    <label for="propMsg">Zpráva pro správce (co jste změnili)</label>
+    <textarea id="propMsg" maxlength="2000" placeholder="Např. Přidala jsem pravidlo, aby odpověď u lhůt vždy uváděla, od kdy běží."></textarea>
+    <label for="propReason">Proč si myslíte, že je to lepší? *</label>
+    <textarea id="propReason" maxlength="2000" required placeholder="Např. U otázky „Do kdy nahlásit ztrátu průkazu?“ teď odpověď uvádí lhůtu bez začátku běhu; s úpravou ji uvede správně. Otestováno na 5 otázkách."></textarea>
+    <div class="status" id="propStatus"></div>
+    <div class="dlg-foot">
+      <button type="button" class="btn" value="cancel" id="propCancel">Zrušit</button>
+      <button type="submit" class="btn primary" id="propSend">Odeslat návrh</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtDate = iso => iso ? new Date(iso).toLocaleString("cs-CZ", { dateStyle: "short", timeStyle: "short" }) : "";
+// Stejné ID prohlížeče jako chat (bez Entra ID podle něj server pozná „moje návrhy“)
+const CLIENT_ID = (() => {
+  const make = () => (crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join(""));
+  try { let id = localStorage.getItem("rag-client-id"); if (!id) { id = make(); localStorage.setItem("rag-client-id", id); } return id; }
+  catch { return make(); }
+})();
+async function api(path, opts = {}) {
+  opts.headers = { ...(opts.headers || {}), "X-Client-Id": CLIENT_ID };
+  if (opts.json !== undefined) { opts.body = JSON.stringify(opts.json); opts.headers["Content-Type"] = "application/json"; delete opts.json; }
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || `Chyba ${r.status}`);
+  return data;
+}
+
+// --- Osobní test: localStorage "rag-prompt-tests" = {klíč: text}; chat (index.html) ho posílá s každou otázkou ---
+const TESTS_KEY = "rag-prompt-tests";
+const getTests = () => { try { return JSON.parse(localStorage.getItem(TESTS_KEY) || "{}") || {}; } catch { return {}; } };
+const setTests = t => { try { Object.keys(t).length ? localStorage.setItem(TESTS_KEY, JSON.stringify(t)) : localStorage.removeItem(TESTS_KEY); } catch {} };
+
+let DATA = null, IS_ADMIN = false, PROPOSE_KEY = null;
+const byKey = {};
+
+function renderTestBox() {
+  const t = getTests(), keys = Object.keys(t).filter(k => byKey[k]);
+  $("testBox").hidden = !keys.length;
+  $("testBox").innerHTML = keys.length ? `🧪 <b>Testujete u sebe ${keys.length === 1 ? "upravený prompt" : keys.length + " upravené prompty"}:</b> ` +
+    keys.map(k => `<a href="#p-${k}">${esc(byKey[k].title)}</a>`).join(", ") +
+    `. Platí jen pro chat v tomto prohlížeči. <button class="btn" id="clearTests" type="button">Zrušit všechny testy</button>` : "";
+  $("clearTests")?.addEventListener("click", () => { setTests({}); render(); });
+}
+
+function promptCard(p) {
+  const tests = getTests(), testing = p.key in tests;
+  const text = testing ? tests[p.key] : p.current;
+  const badges = [
+    p.source === "app" ? `<span class="badge app" title="${esc(p.note || "")}">upraveno správcem ${esc(p.updated_by || "")} ${esc(fmtDate(p.updated))}</span>`
+                       : `<span class="badge">výchozí znění</span>`,
+    testing ? `<span class="badge test">🧪 testujete u sebe</span>` : "",
+    p.json ? `<span class="badge json" title="Aplikace čte odpověď modelu jako JSON – tvar výstupu nesmí změnit">pevný formát výstupu</span>` : "",
+    ...(p.placeholders || []).map(f => `<span class="badge" title="Zástupný symbol musí v textu zůstat">{${esc(f)}}</span>`),
+    p.test === "chat" ? `<span class="badge">osobní test v chatu</span>` : p.test === "page" ? `<span class="badge">test na vlastní stránce</span>` : `<span class="badge">jen návrh / správce</span>`,
+  ].join("");
+  const prev = (p.previous || []).map((v, i) => `<div class="ver"><div class="row"><small>${esc(fmtDate(v.updated))} · ${esc(v.updated_by || "?")}${v.note ? " · " + esc(v.note) : ""}</small>
+      <button class="btn" type="button" data-load-prev="${i}">Načíst do editoru</button></div><pre>${esc(v.text || "(výchozí)")}</pre></div>`).join("");
+  return `<article class="card prompt" id="p-${esc(p.key)}" data-key="${esc(p.key)}">
+    <h3>${esc(p.title)}</h3>
+    <div class="badges">${badges}</div>
+    <dl class="info">
+      <dt>Kde v aplikaci</dt><dd>${esc(p.where)}</dd>
+      <dt>Co má dělat</dt><dd>${esc(p.what)}</dd>
+      ${p.tips ? `<dt>Na co dát pozor</dt><dd>${esc(p.tips)}</dd>` : ""}
+    </dl>
+    <textarea class="ed${testing ? " changed" : ""}" aria-label="Text promptu ${esc(p.title)}" maxlength="${DATA.max_chars}">${esc(text)}</textarea>
+    <div class="row">
+      ${p.test === "chat" ? `<button class="btn test" type="button" data-act="test" title="Chat v tomto prohlížeči bude používat tento text. Ostatní uživatelé nic nepoznají.">🧪 Testovat jen u mě</button>` : ""}
+      ${testing ? `<button class="btn" type="button" data-act="untest">Zrušit můj test</button>` : ""}
+      ${p.test === "page" && p.page ? `<a class="btn" href="${esc(p.page)}">Vyzkoušet na stránce ↗</a>` : ""}
+      <button class="btn" type="button" data-act="propose">✉ Navrhnout správcům…</button>
+      <button class="btn primary admin-only" type="button" data-act="save">Uložit pro všechny</button>
+      ${p.source === "app" ? `<button class="btn admin-only" type="button" data-act="reset">Vrátit výchozí</button>` : ""}
+      <button class="btn" type="button" data-act="revert" title="Vrátit do editoru platné znění">↺ Platné znění</button>
+      <span class="counter" data-counter></span>
+    </div>
+    <div class="status" data-status></div>
+    <details><summary>Výchozí znění</summary><pre>${esc(p.default)}</pre></details>
+    ${prev ? `<details class="admin-only"><summary>Předchozí verze (${p.previous.length})</summary>${prev}</details>` : ""}
+  </article>`;
+}
+
+function render() {
+  const secs = DATA.sections;
+  DATA.sections.forEach(s => s.prompts.forEach(p => { byKey[p.key] = p; }));
+  $("toc").innerHTML = secs.map(s => `<a href="#s-${esc(s.id)}">${esc(s.title)}</a>`).join("");
+  $("sections").innerHTML = secs.map(s => `<section class="sec" id="s-${esc(s.id)}"><h2>${esc(s.title)}</h2>
+      <p class="hint">${esc(s.note)}</p>${s.prompts.map(promptCard).join("")}</section>`).join("") +
+    (DATA.load_error ? `<div class="box warn">Uložené prompty se nepodařilo načíst: ${esc(DATA.load_error)}. Platí výchozí znění, ukládání je dočasně zablokované.</div>` : "") +
+    (DATA.storage === "memory" ? `<p class="hint">Bez Blob Storage: změny se drží jen do restartu aplikace.</p>` : "");
+  document.querySelectorAll("article.prompt").forEach(bind);
+  renderTestBox();
+  if (location.hash) document.querySelector(location.hash)?.scrollIntoView();
+}
+
+function bind(card) {
+  const key = card.dataset.key, p = byKey[key], ed = card.querySelector("textarea"), st = card.querySelector("[data-status]");
+  const counter = card.querySelector("[data-counter]");
+  const update = () => {
+    counter.textContent = `${ed.value.length.toLocaleString("cs-CZ")} znaků` + (ed.value.trim() !== p.current ? " · upraveno" : "");
+    ed.classList.toggle("changed", ed.value.trim() !== p.current);
+  };
+  ed.addEventListener("input", update); update();
+  const say = (msg, cls = "") => { st.className = "status " + cls; st.textContent = msg; };
+  const checkPlaceholders = () => {
+    const miss = (p.placeholders || []).filter(f => !ed.value.includes(`{${f}}`));
+    if (miss.length) { say(`V textu musí zůstat ${miss.map(f => `{${f}}`).join(", ")}.`, "err"); return false; }
+    return true;
+  };
+  card.addEventListener("click", async e => {
+    const prevBtn = e.target.closest("[data-load-prev]");
+    if (prevBtn) { ed.value = p.previous[+prevBtn.dataset.loadPrev].text || p.default; update(); ed.focus(); say("Starší verze je v editoru – uložte ji, pokud ji chcete obnovit."); return; }
+    const act = e.target.closest("[data-act]")?.dataset.act;
+    if (!act) return;
+    if (act === "test") {
+      if (!checkPlaceholders()) return;
+      if (ed.value.trim() === p.current) { say("Text je stejný jako platný prompt – nejdřív ho upravte."); return; }
+      const t = getTests(); t[key] = ed.value.trim(); setTests(t); render();
+      document.querySelector(`#p-${key} [data-status]`).className = "status ok";
+      document.querySelector(`#p-${key} [data-status]`).innerHTML = `🧪 Uloženo pro test v tomto prohlížeči. <a href="/">Otevřete chat</a> a položte otázku – v chatu uvidíte upozornění, že testujete vlastní prompt.`;
+    } else if (act === "untest") {
+      const t = getTests(); delete t[key]; setTests(t); render();
+    } else if (act === "revert") {
+      ed.value = p.current; update(); say("");
+    } else if (act === "propose") {
+      if (!checkPlaceholders()) return;
+      if (ed.value.trim() === p.current) { say("Nejdřív text upravte – návrh musí být jiný než platný prompt."); return; }
+      PROPOSE_KEY = key;
+      $("propDlgInfo").textContent = `Prompt: ${p.title}. Správci uvidí váš text, porovnání s platným zněním, zprávu a zdůvodnění.`;
+      $("propMsg").value = ""; $("propReason").value = ""; $("propStatus").textContent = "";
+      $("propDlg").showModal(); $("propMsg").focus();
+    } else if (act === "save") {
+      if (!checkPlaceholders()) return;
+      if (ed.value.trim() === p.current) { say("Beze změny."); return; }
+      const note = prompt(`Uložit prompt „${p.title}“ pro všechny uživatele?\n\nKrátká poznámka ke změně (nepovinné):`, "");
+      if (note === null) return;
+      try { Object.assign(byKey[key], await api(`/api/prompty/${key}`, { method: "PUT", json: { text: ed.value, note } }));
+            reloadKeepScroll(key, "Uloženo pro všechny. Platí hned" + (p.section === "nahrani" ? " – pro nové a přeindexované dokumenty." : ".")); }
+      catch (err) { say(err.message, "err"); }
+    } else if (act === "reset") {
+      if (!confirm(`Vrátit „${p.title}“ na výchozí znění pro všechny? Současné znění zůstane v předchozích verzích.`)) return;
+      try { await api(`/api/prompty/${key}`, { method: "DELETE" }); reloadKeepScroll(key, "Vráceno na výchozí znění."); }
+      catch (err) { say(err.message, "err"); }
+    }
+  });
+}
+
+async function reloadKeepScroll(key, msg) {
+  await load();
+  const st = document.querySelector(`#p-${key} [data-status]`);
+  if (st) { st.className = "status ok"; st.textContent = msg; document.getElementById(`p-${key}`).scrollIntoView({ block: "center" }); }
+}
+
+// --- Návrhy ---
+$("propCancel").addEventListener("click", () => $("propDlg").close());
+$("propForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const card = document.getElementById(`p-${PROPOSE_KEY}`), text = card.querySelector("textarea").value;
+  if (!$("propReason").value.trim()) { $("propStatus").className = "status err"; $("propStatus").textContent = "Napište zdůvodnění."; return; }
+  $("propSend").disabled = true;
+  try {
+    await api("/api/prompty/navrhy", { method: "POST", json: { key: PROPOSE_KEY, text, message: $("propMsg").value, reason: $("propReason").value } });
+    $("propDlg").close();
+    const st = card.querySelector("[data-status]"); st.className = "status ok"; st.textContent = "✉ Návrh odeslán správcům. Stav uvidíte nahoře v sekci Návrhy změn.";
+    loadProposals();
+  } catch (err) { $("propStatus").className = "status err"; $("propStatus").textContent = err.message; }
+  $("propSend").disabled = false;
+});
+
+const STATUS_LABEL = { new: "čeká na posouzení", accepted: "přijato", rejected: "zamítnuto" };
+async function loadProposals() {
+  try {
+    const items = await api("/api/prompty/navrhy");
+    const open = items.filter(p => p.status === "new").length;
+    $("propCount").textContent = items.length ? `${open} čeká · ${items.length} celkem` : "";
+    $("proposals").innerHTML = items.length ? items.map(p => `<div class="prop" data-id="${esc(p.id)}">
+        <div class="row"><b>${esc(p.title || p.key)}</b><span class="st-${esc(p.status)}">${esc(STATUS_LABEL[p.status] || p.status)}</span>
+          <small class="hint">${esc(p.user || "uživatel")} · ${esc(fmtDate(p.created))}</small>
+          <a href="#p-${esc(p.key)}" style="margin-left:auto">K promptu ↓</a></div>
+        ${p.message ? `<div><small class="hint">Zpráva:</small> ${esc(p.message)}</div>` : ""}
+        <div><small class="hint">Proč je to lepší:</small> ${esc(p.reason)}</div>
+        <details><summary>Porovnat navržený text s původním</summary><div class="cmp">
+          <div><small class="hint">Původní (v době návrhu)</small><pre>${esc(p.based_on)}</pre></div>
+          <div><small class="hint">Navržený</small><pre>${diffMark(p.based_on, p.text)}</pre></div></div></details>
+        ${p.status !== "new" ? `<small class="hint">Rozhodl(a) ${esc(p.decided_by || "")} ${esc(fmtDate(p.decided))}${p.applied ? " · použito pro všechny" : ""}${p.admin_note ? " · " + esc(p.admin_note) : ""}</small>` : ""}
+        ${p.status === "new" && IS_ADMIN ? `<div class="row">
+          <button class="btn primary" type="button" data-decide="accepted" data-apply="1">Přijmout a použít pro všechny</button>
+          <button class="btn" type="button" data-decide="accepted">Přijmout (upravím sám/sama)</button>
+          <button class="btn" type="button" data-decide="rejected">Zamítnout</button>
+          <button class="btn" type="button" data-try>🧪 Otestovat u mě</button></div><div class="status"></div>` : ""}
+      </div>`).join("") : `<p class="hint">Zatím žádné návrhy.</p>`;
+    window.__PROPS = Object.fromEntries(items.map(p => [p.id, p]));
+  } catch (err) { $("proposals").innerHTML = `<p class="status err">${esc(err.message)}</p>`; }
+}
+// Zvýrazní řádky, které v původním textu nejsou (jednoduché porovnání po řádcích)
+function diffMark(a, b) {
+  const old = new Set(String(a || "").split("\n").map(s => s.trim()));
+  return String(b || "").split("\n").map(l => old.has(l.trim()) ? esc(l) : `<mark>${esc(l)}</mark>`).join("\n");
+}
+$("proposals").addEventListener("click", async e => {
+  const box = e.target.closest(".prop"); if (!box) return;
+  const p = window.__PROPS[box.dataset.id];
+  if (e.target.closest("[data-try]")) {
+    const t = getTests(); t[p.key] = p.text; setTests(t); render();
+    document.getElementById(`p-${p.key}`)?.scrollIntoView({ block: "center" });
+    return;
+  }
+  const btn = e.target.closest("[data-decide]"); if (!btn) return;
+  const status = btn.dataset.decide, apply = !!btn.dataset.apply;
+  const note = prompt(status === "rejected" ? "Důvod zamítnutí (uvidí ho autor návrhu):" : "Poznámka pro autora (nepovinné):", "");
+  if (note === null) return;
+  try {
+    await api(`/api/prompty/navrhy/${p.id}`, { method: "POST", json: { status, note, apply } });
+    await Promise.all([loadProposals(), apply ? load() : null]);
+  } catch (err) { const st = box.querySelector(".status"); st.className = "status err"; st.textContent = err.message; }
+});
+
+async function load() {
+  try { DATA = await api("/api/prompty"); render(); }
+  catch (err) { $("sections").innerHTML = `<p class="status err">${esc(err.message)}</p>`; }
+}
+window.ME.then(me => { IS_ADMIN = me.role === "admin"; $("propTitle").textContent = IS_ADMIN ? "Návrhy změn od uživatelů" : "Moje návrhy změn"; loadProposals(); });
+load();
+</script>
+</body>
+</html>

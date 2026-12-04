@@ -58,6 +58,12 @@ param(
     [string] $AuthUserKvName = '',
     [switch] $SkipAuth,
 
+    # SharePoint scraper (app/sharepoint.py): app registrace s Microsoft Graph Sites.Selected a client secretem v Key Vaultu
+    # (stejný Key Vault jako přihlášení, viz -SsoKeyVaultName). Např. -SpClientId <guid> -SpClientSecretKvName rag-sharepoint-secret
+    [string] $SpClientId = '',
+    [string] $SpTenantId = '',
+    [string] $SpClientSecretKvName = '',
+
     [switch] $DeployApi,
     # Omezení WEBU (ingress Container App) na IP rozsahy. Prázdné = web chrání jen Entra ID.
     [string[]] $AllowedIpRanges = @(),
@@ -213,6 +219,9 @@ $parameters = @{
         authAdminKvName      = @{ value = $AuthAdminKvName }
         authUserKvName       = @{ value = $AuthUserKvName }
         allowedIpRanges      = @{ value = @($AllowedIpRanges) }
+        spClientId           = @{ value = $SpClientId }
+        spTenantId           = @{ value = $SpTenantId }
+        spClientSecretKvName = @{ value = $SpClientSecretKvName }
     }
 }
 # Opakované spuštění nesmí vrátit web na ukázkovou image – ponecháme tu, která už běží.

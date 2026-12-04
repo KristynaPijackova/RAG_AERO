@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SharePoint zdroje – RAG chatbot</title>
+<script src="/static/role.js"></script>
+<style>
+  /* Správa kopírování ze SharePointu do Blob Storage (app/sharepoint.py). Stejný vzhled jako /dokumenty. */
+  :root {
+    --bg: #ffffff; --side: #f9f9f8; --panel: #ffffff; --hover: #efefed; --text: #1f1f1e; --muted: #6b6b68;
+    --border: #e5e5e2; --bubble: #f2f2f0; --accent: #0b6bcb; --accent-soft: #e8f1fb; --btn: #1f1f1e; --btn-text: #ffffff;
+    --error: #b3261e; --ok: #1a7f37; --warn: #9a6700;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #212121; --side: #171717; --panel: #2a2a2a; --hover: #2f2f2f; --text: #ececec; --muted: #a3a3a3;
+      --border: #383838; --bubble: #303030; --accent: #6cb0f5; --accent-soft: #1f2e40; --btn: #ececec; --btn-text: #171717;
+      --error: #ff8a80; --ok: #56d364; --warn: #e3b341; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.6 "Segoe UI", system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+  .top { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--side); flex-wrap: wrap; }
+  .logo { width: 30px; height: 30px; border-radius: 8px; background: var(--btn); color: var(--btn-text); display: grid; place-items: center; font-weight: 700; font-size: 14px; }
+  .top h1 { font-size: 16px; margin: 0; flex: 1; }
+  .back { border: 1px solid var(--border); border-radius: 999px; padding: 5px 14px; font-size: 14px; color: var(--text); background: var(--panel); }
+  .back:hover { background: var(--hover); text-decoration: none; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 24px 16px 60px; display: flex; flex-direction: column; gap: 20px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+  .card h2 { margin: 0; font-size: 17px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 0; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .btn { border: 1px solid var(--border); background: var(--panel); border-radius: 999px; padding: 6px 14px; cursor: pointer; font-size: 14px; }
+  .btn:hover { background: var(--hover); }
+  .btn.primary { background: var(--btn); color: var(--btn-text); border-color: var(--btn); font-weight: 600; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  textarea#yaml { width: 100%; min-height: 360px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg);
+    font: 13px/1.5 Consolas, "Cascadia Mono", monospace; resize: vertical; tab-size: 2; }
+  .msg { white-space: pre-wrap; font-size: 13.5px; border-radius: 10px; padding: 8px 12px; margin: 0; }
+  .msg.err { color: var(--error); background: color-mix(in srgb, var(--error) 8%, transparent); }
+  .msg.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 8%, transparent); }
+  dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; margin: 0; font-size: 14px; }
+  dl.kv dt { color: var(--muted); } dl.kv dd { margin: 0; overflow-wrap: anywhere; }
+  .ok { color: var(--ok); } .bad { color: var(--error); } .warn { color: var(--warn); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tbl { overflow-x: auto; }
+  details summary { cursor: pointer; font-size: 13.5px; }
+  details ul { margin: 4px 0 0; padding-left: 20px; font-size: 13px; overflow-wrap: anywhere; }
+  .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: sp 1s linear infinite; vertical-align: -1px; margin-right: 6px; }
+  @keyframes sp { to { transform: rotate(360deg); } }
+  .denied { text-align: center; color: var(--muted); padding: 40px 16px; }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="logo" aria-hidden="true">LP</div>
+  <h1>SharePoint zdroje</h1>
+  <a class="back" href="/dokumenty">Dokumenty</a>
+  <a class="back" href="/">← Zpět do chatu</a>
+  <a class="back" href="/auth/logout" data-logout hidden>Odhlásit</a>
+</header>
+
+<main class="wrap">
+  <p class="denied user-only">Tato stránka je jen pro správce (role Admin).</p>
+
+  <section class="card admin-only" aria-labelledby="hConn">
+    <h2 id="hConn">Připojení</h2>
+    <p class="hint">Scraper čte SharePoint přes Microsoft Graph jako aplikace (client ID + client secret).
+      App registrace potřebuje <b>Microsoft Graph → Application permission Sites.Selected</b> s admin consentem
+      a na každé lokalitě oprávnění <b>Read</b>. Přístupové údaje jsou v nastavení aplikace (Key Vault), ne tady.</p>
+    <dl class="kv" id="conn"><dt>Stav</dt><dd>načítám…</dd></dl>
+    <div class="btns">
+      <button type="button" class="btn" id="testBtn">Otestovat přístup k lokalitám</button>
+      <span class="hint" id="testStatus" role="status"></span>
+    </div>
+    <div class="tbl" id="testResult" hidden></div>
+  </section>
+
+  <section class="card admin-only" aria-labelledby="hConf">
+    <h2 id="hConf">Co kopírovat</h2>
+    <p class="hint">Seznam lokalit a složek v YAML. Každý zdroj se zkopíruje do složky <code>target</code> v Blob Storage
+      se stejnou strukturou podsložek jako v knihovně. Vedle každého souboru je <code>*.sharepoint.json</code> se všemi
+      metadaty (sloupce knihovny, autor, verze, odkaz). <span id="origin"></span></p>
+    <textarea id="yaml" spellcheck="false" aria-label="Konfigurace v YAML"></textarea>
+    <div class="btns">
+      <button type="button" class="btn" id="validateBtn">Zkontrolovat</button>
+      <button type="button" class="btn primary" id="saveBtn">Uložit</button>
+      <button type="button" class="btn" id="reloadBtn">Zahodit změny</button>
+      <span class="hint" id="confStatus" role="status"></span>
+    </div>
+    <p class="msg" id="confMsg" hidden></p>
+    <details>
+      <summary>Nápověda k polím</summary>
+      <ul>
+        <li><b>name</b> – identifikátor zdroje (bez diakritiky); <b>site</b> – URL lokality.</li>
+        <li><b>library</b> – knihovna dokumentů (zobrazovaný název, např. „Dokumenty“, nebo název z URL „Shared Documents“); vynechat = výchozí.</li>
+        <li><b>folders</b> – cesty uvnitř knihovny, „/“ = celá knihovna; <b>recursive</b> – i podsložky.</li>
+        <li><b>target</b> – složka v Blob Storage (výchozí <code>sharepoint/&lt;name&gt;</code>); zdroje se nesmí překrývat.</li>
+        <li><b>extensions</b> – jen tyto přípony (prázdné = vše; indexují se jen PDF, DOCX, TXT, MD, CSV a obrázky);
+          <b>exclude</b> – vzory k vynechání, např. <code>"*.tmp"</code>, <code>"Archiv/*"</code>.</li>
+        <li><b>doctype</b> – typ dokumentu pro filtr v chatu; <b>max_file_mb</b> – větší soubory se přeskočí.</li>
+        <li><b>delete_removed</b> – co zmizí ze SharePointu, smaže se i z úložiště (jen soubory nahrané scraperem);
+          <b>enabled: false</b> – zdroj dočasně vypnout.</li>
+      </ul>
+    </details>
+  </section>
+
+  <section class="card admin-only" aria-labelledby="hRun">
+    <h2 id="hRun">Kopírování</h2>
+    <p class="hint">Stahují se jen nové a změněné soubory. Po kopírování může rovnou proběhnout synchronizace indexu
+      (nové a změněné soubory se zaindexují, smazané odeberou) – jinak ji spusťte na stránce <a href="/dokumenty">Dokumenty</a>.</p>
+    <div class="btns">
+      <button type="button" class="btn" id="planBtn">Zkontrolovat změny (nanečisto)</button>
+      <button type="button" class="btn primary" id="runBtn">Zkopírovat ze SharePointu</button>
+      <label class="hint"><input type="checkbox" id="thenSync" checked> potom synchronizovat index</label>
+    </div>
+    <p class="hint" id="runStatus" role="status"></p>
+    <div id="report"></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+async function api(path, opts = {}) {
+  if (opts.json !== undefined) {
+    opts = { ...opts, body: JSON.stringify(opts.json), headers: { "Content-Type": "application/json" } };
+    delete opts.json;
+  }
+  const r = await fetch(path, opts);
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof body.detail === "string" ? body.detail : ("HTTP " + r.status));
+  return body;
+}
+const ORIGIN = { blob: "Uloženo v Blob Storage.", file: "Načteno ze souboru SP_CONFIG_FILE (zatím neuloženo v aplikaci).",
+                 example: "Zatím nic uloženo – zobrazený vzor (app/sharepoint.example.yaml) upravte a uložte." };
+let savedYaml = "";
+
+function msg(text, ok) {
+  const m = $("confMsg");
+  m.textContent = text; m.className = "msg " + (ok ? "ok" : "err"); m.hidden = !text;
+}
+function summary(parsed) {
+  const s = parsed.sources || [];
+  return `${s.length} zdrojů (${s.filter(x => x.enabled).length} zapnutých): ` +
+    s.map(x => `${x.name} → ${x.target}/`).join(", ");
+}
+
+async function loadConfig() {
+  try {
+    const r = await api("/api/sharepoint/config");
+    savedYaml = r.yaml;
+    $("yaml").value = r.yaml;
+    $("origin").textContent = ORIGIN[r.origin] || "";
+    const st = r.settings;
+    $("conn").innerHTML =
+      `<dt>Stav</dt><dd class="${st.configured ? "ok" : "bad"}">${st.configured ? "✓ nastaveno" : "✕ chybí SP_TENANT_ID, SP_CLIENT_ID nebo SP_CLIENT_SECRET"}</dd>` +
+      `<dt>Tenant</dt><dd>${esc(st.tenant_id || "–")}</dd><dt>Client ID</dt><dd>${esc(st.client_id || "–")}</dd>` +
+      `<dt>Client secret</dt><dd>${st.client_secret ? "nastaven" : "–"}</dd>`;
+    ["testBtn", "planBtn", "runBtn"].forEach(id => $(id).disabled = !st.configured);
+    r.error ? msg(r.error, false) : msg(summary(r.parsed), true);
+  } catch (e) { msg("Konfiguraci se nepodařilo načíst: " + e.message, false); }
+}
+
+$("validateBtn").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/sharepoint/config/validate", { method: "POST", json: { yaml: $("yaml").value } });
+    r.ok ? msg("V pořádku – " + summary(r.parsed), true) : msg(r.error, false);
+  } catch (e) { msg(e.message, false); }
+});
+$("saveBtn").addEventListener("click", async () => {
+  $("confStatus").textContent = "Ukládám…";
+  try {
+    const r = await api("/api/sharepoint/config", { method: "PUT", json: { yaml: $("yaml").value } });
+    savedYaml = $("yaml").value;
+    $("origin").textContent = ORIGIN.blob;
+    msg("Uloženo – " + summary(r.parsed), true);
+    $("confStatus").textContent = "";
+  } catch (e) { msg(e.message, false); $("confStatus").textContent = "Neuloženo."; }
+});
+$("reloadBtn").addEventListener("click", () => { $("yaml").value = savedYaml; msg("", true); });
+$("yaml").addEventListener("keydown", e => {        // Tab = 2 mezery (YAML nesmí mít tabulátory)
+  if (e.key === "Tab" && !e.shiftKey) {
+    e.preventDefault();
+    const t = e.target, s = t.selectionStart;
+    t.setRangeText("  ", s, t.selectionEnd, "end");
+  }
+});
+window.addEventListener("beforeunload", e => { if ($("yaml").value !== savedYaml) e.preventDefault(); });
+
+// --- Test přístupu ---
+$("testBtn").addEventListener("click", async () => {
+  if ($("yaml").value !== savedYaml && !confirm("Test použije uloženou konfiguraci, ne neuložené změny. Pokračovat?")) return;
+  $("testBtn").disabled = true;
+  $("testStatus").innerHTML = '<span class="spin"></span>Ověřuji lokality, knihovny a složky…';
+  try {
+    const rows = await api("/api/sharepoint/test", { method: "POST" });
+    $("testResult").innerHTML = `<table><thead><tr><th>Zdroj</th><th>Lokalita / knihovna</th><th>Složky</th></tr></thead><tbody>` +
+      rows.map(r => `<tr><td><span class="${r.ok ? "ok" : "bad"}">${r.ok ? "✓" : "✕"}</span> ${esc(r.name)}${r.enabled ? "" : ' <span class="hint">(vypnutý)</span>'}</td>` +
+        `<td>${esc(r.site_title || r.site)}${r.library ? `<br><span class="hint">knihovna ${esc(r.library)}</span>` : ""}` +
+        `${r.error ? `<br><span class="bad">${esc(r.error)}</span>` : ""}</td>` +
+        `<td>${(r.folders || []).map(f => `<span class="${f.ok ? "ok" : "bad"}">${f.ok ? "✓" : "✕"}</span> ${esc(f.folder)}` +
+          (f.error ? ` <span class="bad">${esc(f.error)}</span>` : "")).join("<br>")}</td></tr>`).join("") + `</tbody></table>`;
+    $("testResult").hidden = false;
+    $("testStatus").textContent = rows.every(r => r.ok || !r.enabled) ? "Přístup ke všem zapnutým zdrojům je v pořádku." : "Některé zdroje nejsou dostupné – viz tabulka.";
+  } catch (e) { $("testStatus").textContent = "Chyba: " + e.message; }
+  $("testBtn").disabled = false;
+});
+
+// --- Kopírování a průběh ---
+function list(title, items, fmt = x => x, more = 0) {
+  if (!items || !items.length) return "";
+  return `<details><summary>${title}: ${items.length + more}</summary><ul>${items.map(x => `<li>${esc(fmt(x))}</li>`).join("")}` +
+    (more ? `<li>… a dalších ${more}</li>` : "") + `</ul></details>`;
+}
+function drawReport(r) {
+  if (!r) { $("report").innerHTML = '<p class="hint">Zatím neproběhlo žádné kopírování.</p>'; return; }
+  if (r.error) { $("report").innerHTML = `<p class="msg err">Kopírování selhalo: ${esc(r.error)}</p>`; return; }
+  const when = r.finished ? new Date(r.finished).toLocaleString("cs-CZ") : "";
+  let h = `<p class="hint">${r.dry_run ? "Plán nanečisto" : "Poslední kopírování"} ${esc(when)} · ${r.seconds ?? "?"} s</p>`;
+  h += `<div class="tbl"><table><thead><tr><th>Zdroj</th><th class="num">Souborů</th><th class="num">Nové</th><th class="num">Změněné</th>` +
+       `<th class="num">Jen metadata</th><th class="num">Smazané</th><th class="num">Beze změny</th><th class="num">Přeskočeno</th><th class="num">Chyby</th></tr></thead><tbody>`;
+  const n = (s, k) => (s[k] || []).length + (s[k + "_more"] || 0);
+  for (const s of r.sources || []) {
+    h += `<tr><td>${esc(s.name)}<br><span class="hint">→ ${esc(s.target)}/</span></td><td class="num">${s.files}</td><td class="num">${n(s, "new")}</td>` +
+      `<td class="num">${n(s, "updated")}</td><td class="num">${n(s, "meta_only")}</td><td class="num">${n(s, "deleted")}</td>` +
+      `<td class="num">${s.unchanged}</td><td class="num">${n(s, "skipped")}</td><td class="num ${s.errors.length ? "bad" : ""}">${n(s, "errors")}</td></tr>`;
+    const det = list(r.dry_run ? "Přibude" : "Nové", s.new, x => x, s.new_more) + list(r.dry_run ? "Změní se" : "Změněné", s.updated, x => x, s.updated_more) +
+      list("Jen metadata", s.meta_only, x => x, s.meta_only_more) + list(r.dry_run ? "Smaže se" : "Smazané", s.deleted, x => x, s.deleted_more) +
+      list("Přeskočeno", s.skipped, x => `${x.file} (${x.reason})`, s.skipped_more) + list("Chyby", s.errors, x => `${x.where}: ${x.error}`, s.errors_more);
+    if (det) h += `<tr><td colspan="9">${det}</td></tr>`;
+  }
+  h += `</tbody></table></div>`;
+  if (r.orphaned && Object.keys(r.orphaned).length)
+    h += `<p class="hint warn">Zdroje odebrané z konfigurace – jejich soubory v úložišti zůstaly: ${esc(Object.entries(r.orphaned).map(([k, v]) => `${k} (${v})`).join(", "))}. Smažte je ručně, pokud je nechcete v indexu.</p>`;
+  if (r.sync) h += r.sync.error ? `<p class="msg err">Synchronizace indexu selhala: ${esc(r.sync.error)}</p>`
+    : `<p class="hint">Synchronizace indexu: přibylo ${r.sync.add ?? 0}, aktualizováno ${r.sync.update ?? 0}, odstraněno ${r.sync.delete ?? 0}` +
+      `${(r.sync.errors || []).length ? `, <span class="bad">chyb ${r.sync.errors.length}</span>` : ""}.</p>`;
+  else if (!r.dry_run && r.changed) h += `<p class="hint">Index se nesynchronizoval – spusťte synchronizaci na stránce <a href="/dokumenty">Dokumenty</a>.</p>`;
+  $("report").innerHTML = h;
+}
+
+let polling = null;
+async function poll() {
+  try {
+    const st = await api("/api/sharepoint/status");
+    const busy = st.running;
+    $("planBtn").disabled = $("runBtn").disabled = busy;
+    if (busy) {
+      $("runStatus").innerHTML = `<span class="spin"></span>${st.dry_run ? "Porovnávám" : "Kopíruji"}` +
+        `${st.source ? ` – zdroj ${esc(st.source)}` : ""} · zpracováno ${st.done || 0} souborů` + (st.current ? `<br>${esc(st.current)}` : "");
+      polling = setTimeout(poll, 2000);
+    } else {
+      $("runStatus").textContent = "";
+      drawReport(st.last);
+      polling = null;
+    }
+  } catch (e) { $("runStatus").textContent = "Stav se nepodařilo načíst: " + e.message; polling = null; }
+}
+async function start(dry) {
+  if ($("yaml").value !== savedYaml && !confirm("Použije se uložená konfigurace, ne neuložené změny. Pokračovat?")) return;
+  try {
+    await api("/api/sharepoint/run", { method: "POST", json: { dry_run: dry, then_sync: $("thenSync").checked } });
+    if (!polling) poll();
+  } catch (e) { $("runStatus").textContent = "Chyba: " + e.message; }
+}
+$("planBtn").addEventListener("click", () => start(true));
+$("runBtn").addEventListener("click", () => start(false));
+
+window.ME.then(me => { if (me.role === "admin" || me.can_manage) { loadConfig(); poll(); } });
+</script>
+</body>
+</html>

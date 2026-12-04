@@ -26,7 +26,7 @@ ASKING    question → [rewrite] → AI Search → [LLM rerank] → [neighbors/r
 ## 1. config.py – the knobs
 
 ```python
-CHUNK_STRATEGY = os.getenv("RAG_CHUNK_STRATEGY", "fixed")
+CHUNK_STRATEGY = os.getenv("RAG_CHUNK_STRATEGY", "structure_parent")
 CHUNK_CHARS    = _int("RAG_CHUNK_CHARS", 2000)
 SEARCH_MODE    = os.getenv("RAG_SEARCH_MODE", "hybrid_semantic")
 TOP_K          = _int("RAG_TOP_K", 5)

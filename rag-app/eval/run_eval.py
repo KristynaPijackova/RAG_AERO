@@ -160,11 +160,12 @@ def evaluate(questions: list[dict], params: dict, *, judges: tuple[str, ...] = J
             if retrieval_only:
                 retrieval = {k: v for k, v in params.items() if k != "answer_check"}
                 hits, mode, queries = rag.retrieve_for_question(q["otazka"], **retrieval)
+                rag.mark_validity(hits)
                 row.update(rezim=mode, dotazy=" | ".join(queries),
                            kontext=rag.build_messages(q["otazka"], hits)[-1]["content"])
                 sources = [h["source"] for h in hits]
             else:
-                res = rag.answer(q["otazka"], debug=True, **params)
+                res = rag.answer(q["otazka"], debug=True, followups=0, **params)
                 hits = res["debug"]["hits"]
                 sources = [c["source"] for c in res["citations"]]
                 context = res["debug"]["messages"][-1]["content"]

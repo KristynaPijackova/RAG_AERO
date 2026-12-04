@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Změny v předpisu – RAG hackathon</title>
+<script src="/static/role.js"></script>
+<style>
+  /* Kontrola vyznačených změn v nové verzi předpisu před schválením. API: app/zmeny_api.py, logika: app/zmeny.py */
+  :root {
+    --bg: #f6f7f9; --surface: #ffffff; --ink: #1d2330; --muted: #5b6474; --line: #e0e4ea;
+    --blue: #0b6bcb; --blue-soft: #e8f1fb; --orange: #a8520c; --orange-soft: #fbeadb;
+    --green: #2e7d4f; --green-soft: #e3f3e9; --red: #b3261e; --red-soft: #fbe5e3; --code: #f0f3f7;
+    --mark: #f5b400; --mark-soft: rgba(255, 214, 0, .18);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171c; --surface: #1c2027; --ink: #e7e9ee; --muted: #a0aab9; --line: #2c323c;
+      --blue: #5aa2ef; --blue-soft: #1f2e40; --orange: #f2a45e; --orange-soft: #3a2a1a;
+      --green: #7fd0a0; --green-soft: #183326; --red: #ff8a80; --red-soft: #3b1f1d; --code: #161a20; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.55 "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--ink); }
+  .wrap { max-width: 1400px; margin: 0 auto; padding: 24px 16px 64px; display: flex; flex-direction: column; gap: 20px; }
+  h1, h2, h3 { margin: 0; line-height: 1.25; } h1 { font-size: 26px; } h2 { font-size: 17px; } h3 { font-size: 15px; }
+  p { margin: 0; } a { color: var(--blue); }
+  .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--orange); }
+  .lead { color: var(--muted); max-width: 95ch; }
+  .topline { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: baseline; }
+  .links { display: flex; gap: 16px; flex-wrap: wrap; align-items: baseline; }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); min-width: 0; }
+  select, input[type=file], input[type=text], textarea { font: inherit; font-size: 14px; color: var(--ink); background: var(--bg); border: 1.5px solid var(--line); border-radius: 8px; padding: 6px 8px; max-width: 100%; }
+  select#blob { min-width: 320px; }
+  textarea { width: 100%; resize: vertical; line-height: 1.45; }
+  input[type=text] { width: 100%; }
+  button, .btn { font: inherit; font-size: 14px; border-radius: 8px; padding: 7px 14px; cursor: pointer; border: 1.5px solid var(--line); background: var(--surface); color: var(--ink); text-decoration: none; white-space: nowrap; }
+  button.primary { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; }
+  button.approve { background: var(--green); border-color: var(--green); color: #fff; font-weight: 600; }
+  button.danger { color: var(--red); border-color: var(--red-soft); }
+  button.small { padding: 3px 9px; font-size: 13px; }
+  button.chip { padding: 3px 10px; border-radius: 999px; font-size: 13px; }
+  button.chip[aria-pressed=true] { background: var(--blue-soft); border-color: var(--blue); color: var(--blue); }
+  button:disabled { opacity: .55; cursor: default; }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  .or { color: var(--muted); font-size: 13px; padding-bottom: 8px; }
+  .note { font-size: 13.5px; color: var(--muted); }
+  .note.err { color: var(--red); }
+  .warn { background: var(--orange-soft); color: var(--orange); border-radius: 8px; padding: 8px 12px; font-size: 13.5px; }
+  .pill { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 9px; border-radius: 999px; background: var(--code); color: var(--muted); white-space: nowrap; }
+  .pill.koncept { background: var(--blue-soft); color: var(--blue); }
+  .pill.ke_schvaleni { background: var(--orange-soft); color: var(--orange); }
+  .pill.schvaleno { background: var(--green-soft); color: var(--green); }
+  .pill.manual { background: var(--orange-soft); color: var(--orange); }
+  table.list { border-collapse: collapse; width: 100%; font-size: 14px; }
+  table.list th, table.list td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  table.list th { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+  table.list tr.open { background: var(--blue-soft); }
+  table.list td.num { font-variant-numeric: tabular-nums; }
+  .steps { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+  .step { padding: 3px 10px; border-radius: 999px; border: 1.5px solid var(--line); color: var(--muted); }
+  .step.done { border-color: var(--green); color: var(--green); }
+  .step.now { border-color: var(--blue); background: var(--blue-soft); color: var(--blue); font-weight: 600; }
+  .head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: start; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .counts { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13.5px; color: var(--muted); }
+  .counts b { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .work { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+  .viewer { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .pagebar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13.5px; }
+  .pagebox { position: relative; border: 1px solid var(--line); border-radius: 8px; overflow: auto; max-height: calc(100vh - 140px); background: #fff; }
+  .pageinner { position: relative; }
+  .pagebox img { display: block; width: 100%; height: auto; user-select: none; -webkit-user-drag: none; }
+  .pagebox svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .pagebox.drawing { cursor: crosshair; }
+  svg .r { fill: var(--mark-soft); stroke: var(--mark); stroke-width: 1.4; cursor: pointer; }
+  svg .r.rejected { fill: rgba(120,120,120,.12); stroke: #888; stroke-dasharray: 4 3; }
+  svg .r.manual { stroke: var(--orange); }
+  svg .r.sel { stroke: var(--blue); stroke-width: 3; fill: rgba(11,107,203,.12); }
+  svg .draft { fill: rgba(11,107,203,.15); stroke: var(--blue); stroke-dasharray: 5 3; stroke-width: 1.5; }
+  svg text.n { font: 600 11px "Segoe UI", sans-serif; fill: #1d2330; paint-order: stroke; stroke: #fff; stroke-width: 3; pointer-events: none; }
+  .items { display: flex; flex-direction: column; gap: 10px; }
+  .item { border: 1px solid var(--line); border-left: 4px solid var(--mark); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--surface); }
+  .item.rejected { border-left-color: #999; opacity: .75; }
+  .item.rejected .txt { text-decoration: line-through; }
+  .item.sel { box-shadow: 0 0 0 2px var(--blue); }
+  .item .top { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: 13px; }
+  .item .top .loc { color: var(--muted); cursor: pointer; }
+  .item .top .sp { flex: 1; }
+  .item label.check { display: flex; gap: 5px; align-items: center; font-size: 13.5px; }
+  .item .orig { font-size: 12.5px; color: var(--muted); }
+  .item .ctx { font-size: 13px; color: var(--muted); border-left: 3px solid var(--line); padding-left: 8px; }
+  .item .ctx mark { background: var(--mark-soft); color: inherit; border-bottom: 2px solid var(--mark); }
+  .item.dirty { border-right: 4px solid var(--blue); }
+  .hist { margin: 0; padding: 0; list-style: none; font-size: 13.5px; }
+  .hist li { padding: 5px 0; border-bottom: 1px dashed var(--line); }
+  .hist small { color: var(--muted); }
+  .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--blue); border-radius: 50%; animation: spin 1s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .savebar { position: sticky; bottom: 0; background: var(--surface); border-top: 1px solid var(--line); padding: 10px 0 0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); max-width: 560px; width: calc(100% - 32px); }
+  dialog::backdrop { background: rgba(0,0,0,.35); }
+  dialog form { display: flex; flex-direction: column; gap: 12px; }
+  @media (max-width: 980px) { .work { grid-template-columns: 1fr; } .viewer { position: static; } .pagebox { max-height: 70vh; } select#blob { min-width: 0; width: 100%; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topline">
+    <div>
+      <p class="eyebrow">Správa předpisů</p>
+      <h1>Změny v nové verzi předpisu</h1>
+    </div>
+    <div class="links"><a href="/">← Chat</a><a href="/dokumenty">Dokumenty</a><a href="/citelnost">Čitelnost předpisů</a>
+      <span><span data-me-name></span> <span data-me-role hidden></span></span>
+      <a href="/auth/logout" data-logout hidden>Odhlásit</a></div>
+  </div>
+  <p class="lead">Aplikace najde v dokumentu místa vyznačená jako změna (zvýraznění v PDF, revize ve Wordu).
+    Projděte je, opravte text, zamítněte, co změna není, a doplňte, co detekce nenašla. Pak kontrolu odešlete
+    ke schválení. Schválit ji může jen <b>správce předpisů</b> (role Admin).</p>
+
+  <section class="panel" aria-labelledby="h-new">
+    <h2 id="h-new">Nová kontrola</h2>
+    <div class="row">
+      <div class="field"><label for="blob">Dokument z úložiště</label>
+        <select id="blob"><option value="">– načítám –</option></select></div>
+      <span class="or">nebo</span>
+      <div class="field"><label for="file">Nahrát novou verzi (PDF, DOCX)</label>
+        <input type="file" id="file" accept=".pdf,.docx"></div>
+      <button class="primary" id="detect">Najít změny</button>
+    </div>
+    <p class="note" id="detectNote">Nahraná verze se uloží jen ke kontrole – do indexu ani mezi dokumenty se nedostane.</p>
+  </section>
+
+  <section class="panel" aria-labelledby="h-list">
+    <div class="head"><h2 id="h-list">Kontroly</h2>
+      <div class="actions" id="statusFilter"></div></div>
+    <div id="list"><p class="note"><span class="spinner"></span>Načítám…</p></div>
+  </section>
+
+  <section class="panel" id="review" hidden aria-labelledby="h-review">
+    <div class="head">
+      <div style="display:flex;flex-direction:column;gap:6px;min-width:0">
+        <h2 id="h-review"></h2>
+        <div class="steps" id="steps"></div>
+        <div class="counts" id="counts"></div>
+      </div>
+      <div class="actions">
+        <a class="btn" id="exportXlsx">⬇ Excel</a>
+        <a class="btn" id="exportMd">⬇ Markdown</a>
+        <button id="redetect" title="Spustit detekci znovu – ruční úpravy se ztratí">↻ Nová detekce</button>
+        <button class="danger admin-only" id="delete">Smazat kontrolu</button>
+      </div>
+    </div>
+    <div id="warnings"></div>
+
+    <div class="work">
+      <div class="viewer" id="viewer">
+        <div class="pagebar">
+          <button class="small" id="prev" aria-label="Předchozí stránka">◀</button>
+          <select id="pageSel" aria-label="Stránka"></select>
+          <button class="small" id="next" aria-label="Další stránka">▶</button>
+          <button class="small" id="draw" aria-pressed="false" title="Táhněte myší přes text, který detekce nenašla">＋ Vyznačit na stránce</button>
+          <span class="note" id="drawNote"></span>
+        </div>
+        <div class="pagebox" id="pagebox">
+          <div class="pageinner">
+            <img id="pageImg" alt="Náhled stránky">
+            <svg id="overlay" preserveAspectRatio="none"></svg>
+          </div>
+        </div>
+        <p class="note">Žlutý rámeček = nalezená změna, šedý přerušovaný = „není změna“, oranžový = přidáno ručně.
+          Klikněte na rámeček – v seznamu se ukáže příslušné místo.</p>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:12px;min-width:0">
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <div class="actions" id="itemFilter"></div>
+          <button class="small" id="addManual">＋ Přidat místo ručně</button>
+        </div>
+        <div class="items" id="items"></div>
+        <div class="field"><label for="comment">Shrnutí změn / komentář pro správce</label>
+          <textarea id="comment" rows="3" maxlength="4000" placeholder="Např.: Doplněna oblast EnMS, nové role MCI a KOA, nový bod (7) o publikaci na webu."></textarea></div>
+        <div class="savebar">
+          <button class="primary" id="save" disabled>Uložit úpravy</button>
+          <button id="submit">Odeslat ke schválení</button>
+          <button class="approve admin-only" id="approve">✓ Schválit</button>
+          <button class="admin-only" id="return">Vrátit k úpravám</button>
+          <span class="note" id="saveNote"></span>
+        </div>
+      </div>
+    </div>
+
+    <details>
+      <summary><b>Historie</b></summary>
+      <ul class="hist" id="history"></ul>
+    </details>
+  </section>
+</div>
+
+<dialog id="dlg">
+  <form method="dialog">
+    <h3 id="dlgTitle"></h3>
+    <div id="dlgBody" class="note"></div>
+    <textarea id="dlgText" rows="3" maxlength="2000" hidden></textarea>
+    <div class="actions" style="justify-content:flex-end">
+      <button value="cancel">Zrušit</button>
+      <button class="primary" value="ok" id="dlgOk">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const enc = encodeURIComponent;
+const KINDS = { zmena: "Změněno", nove: "Nové", zruseno: "Zrušeno" };
+const STEPS = [["koncept", "Koncept"], ["ke_schvaleni", "Ke schválení"], ["schvaleno", "Schváleno"]];
+const ACTIONS = { detekce: "Detekce", nova_detekce: "Nová detekce", detekce_auto: "Automatická detekce při indexaci",
+                  uprava: "Úpravy", odeslat: "Odesláno ke schválení",
+                  schvalit: "Schváleno", vratit: "Vráceno k úpravám" };
+
+let R = null;            // otevřená kontrola (ze serveru)
+let items = [];          // pracovní kopie míst
+let dirty = false, sel = null, page = 1, listFilter = "", itemFilter = "all", drawing = false;
+
+async function api(url, opts = {}) {
+  const r = await fetch(url, opts);
+  const ct = r.headers.get("content-type") || "";
+  const body = ct.includes("json") ? await r.json() : await r.text();
+  if (!r.ok) { const e = new Error(body?.detail || body || r.statusText); e.status = r.status; throw e; }
+  return body;
+}
+
+function ask(title, body, { input = false, ok = "OK", placeholder = "" } = {}) {
+  return new Promise(res => {
+    $("dlgTitle").textContent = title; $("dlgBody").innerHTML = body; $("dlgOk").textContent = ok;
+    const t = $("dlgText"); t.hidden = !input; t.value = ""; t.placeholder = placeholder;
+    const d = $("dlg");
+    d.onclose = () => res(d.returnValue === "ok" ? (input ? t.value : true) : null);
+    d.returnValue = ""; d.showModal(); (input ? t : $("dlgOk")).focus();
+  });
+}
+
+// ---------------------------------------------------------------- seznam kontrol
+async function loadList() {
+  try {
+    const d = await api("/api/zmeny");
+    const reviews = d.reviews;
+    $("statusFilter").innerHTML = [["", "Vše"], ...STEPS].map(([k, l]) => {
+      const n = k ? reviews.filter(r => r.status === k).length : reviews.length;
+      return `<button class="chip" data-st="${k}" aria-pressed="${listFilter === k}">${l} (${n})</button>`;
+    }).join("");
+    $("statusFilter").querySelectorAll("button").forEach(b => b.onclick = () => { listFilter = b.dataset.st; loadList(); });
+    const rows = reviews.filter(r => !listFilter || r.status === listFilter);
+    $("list").innerHTML = rows.length ? `<table class="list"><thead><tr><th>Dokument</th><th>Stav</th><th>Změn</th>
+      <th>Naposledy</th><th>Schválil</th></tr></thead><tbody>${rows.map(r => `
+      <tr class="${R && R.document === r.document ? "open" : ""}"><td><a href="?doc=${enc(r.document)}" data-doc="${esc(r.document)}">${esc(r.document)}</a>
+        ${r.uploaded ? '<span class="pill" title="Kontroluje se nahraná verze, která v úložišti není">nahraná verze</span>' : ""}</td>
+      <td><span class="pill ${r.status}">${esc(r.status_label)}</span></td>
+      <td class="num">${r.accepted} / ${r.items}</td>
+      <td>${esc(fmt(r.updated_at))} <span class="note">${esc(r.updated_by || "")}</span></td>
+      <td>${r.approved_at ? esc(fmt(r.approved_at)) + ' <span class="note">' + esc(r.approved_by || "") + "</span>" : ""}</td></tr>`).join("")}
+      </tbody></table>` : `<p class="note">${reviews.length ? "Žádná kontrola v tomto stavu." : "Zatím žádná kontrola. Vyberte dokument nahoře a spusťte detekci."}</p>`;
+    $("list").querySelectorAll("a[data-doc]").forEach(a => a.onclick = e => { e.preventDefault(); open(a.dataset.doc); });
+  } catch (e) { $("list").innerHTML = `<p class="note err">Seznam nejde načíst: ${esc(e.message)}</p>`; }
+}
+
+function fmt(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return d.toLocaleString("cs-CZ", { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+async function loadFiles() {
+  try {
+    const d = await api("/api/chunking/files");
+    const files = (d.files || []).filter(f => /\.(pdf|docx)$/i.test(f));
+    $("blob").innerHTML = '<option value="">– vyberte –</option>' + files.map(f => `<option>${esc(f)}</option>`).join("");
+  } catch (e) { $("blob").innerHTML = '<option value="">(úložiště není dostupné)</option>'; }
+}
+
+// ---------------------------------------------------------------- detekce
+$("detect").onclick = () => detect(false);
+$("redetect").onclick = async () => {
+  if (!R) return;
+  if (!await ask("Spustit detekci znovu?", "Místa se najdou znovu ze souboru. <b>Ruční úpravy a přidaná místa se ztratí</b> (zůstanou jen v historii).", { ok: "Spustit znovu" })) return;
+  const fd = new FormData();
+  if (R.source?.uploaded) { $("detectNote").textContent = "Nahranou verzi nahrajte znovu v panelu Nová kontrola."; $("file").focus(); return; }
+  fd.append("blob", R.document); fd.append("replace", "true");
+  runDetect(fd);
+};
+
+async function detect(replace) {
+  const f = $("file").files[0], b = $("blob").value;
+  if (!f && !b) { $("detectNote").innerHTML = '<span class="err">Vyberte dokument nebo nahrajte soubor.</span>'; return; }
+  const fd = new FormData();
+  if (f) fd.append("file", f); else fd.append("blob", b);
+  fd.append("replace", replace ? "true" : "false");
+  runDetect(fd);
+}
+
+async function runDetect(fd) {
+  if (dirty && !await ask("Neuložené úpravy", "Otevřená kontrola má neuložené úpravy. Pokračovat bez uložení?", { ok: "Pokračovat" })) return;
+  $("detect").disabled = $("redetect").disabled = true;
+  $("detectNote").innerHTML = '<span class="spinner"></span>Hledám vyznačená místa…';
+  try {
+    const r = await api("/api/zmeny/detekce", { method: "POST", body: fd });
+    $("detectNote").textContent = `Hotovo: ${r.items.length} míst v dokumentu ${r.document}.`;
+    show(r); loadList();
+  } catch (e) {
+    if (e.status === 409 && fd.get("replace") !== "true") {
+      if (await ask("Kontrola už existuje", `${esc(e.message)}<br><br>Otevřít existující kontrolu můžete v seznamu níže.`, { ok: "Přepsat novou detekcí" })) {
+        fd.set("replace", "true"); return runDetect(fd);
+      }
+      $("detectNote").textContent = "";
+    } else $("detectNote").innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  } finally { $("detect").disabled = $("redetect").disabled = false; }
+}
+
+// ---------------------------------------------------------------- otevřená kontrola
+async function open(doc) {
+  if (dirty && R && R.document !== doc && !await ask("Neuložené úpravy", "Zahodit neuložené úpravy?", { ok: "Zahodit" })) return;
+  try { show(await api("/api/zmeny/kontrola?doc=" + enc(doc))); loadList(); }
+  catch (e) { $("detectNote").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+
+function show(r) {
+  R = r; items = structuredClone(r.items); dirty = false; sel = null;
+  history.replaceState(null, "", "?doc=" + enc(r.document));
+  $("review").hidden = false;
+  $("h-review").textContent = r.document;
+  $("comment").value = r.comment || "";
+  $("exportXlsx").href = "/api/zmeny/export?format=xlsx&doc=" + enc(r.document);
+  $("exportMd").href = "/api/zmeny/export?format=md&doc=" + enc(r.document);
+  const idx = STEPS.findIndex(s => s[0] === r.status);
+  $("steps").innerHTML = STEPS.map(([k, l], i) => `<span class="step ${i < idx ? "done" : i === idx ? "now" : ""}">${i < idx ? "✓ " : ""}${l}</span>`).join("<span class=note>→</span>")
+    + (r.approved_at ? ` <span class="note">schválil ${esc(r.approved_by)}, ${esc(fmt(r.approved_at))}</span>` : "");
+  const w = [];
+  if (r.source_changed) w.push("Dokument v úložišti se od detekce změnil. Zkontrolujte, jestli kontrolujete správnou verzi, případně spusťte novou detekci.");
+  if (r.source_missing) w.push("Dokument už v úložišti není – náhled stránek nejde zobrazit.");
+  if (r.source?.scanned_pages) w.push(`${r.source.scanned_pages} str. nemá textovou vrstvu (sken) – změny v nich detekce nenajde, projděte je ručně.`);
+  if (r.status === "schvaleno") w.push("Kontrola je schválená, jen pro čtení. Správce ji může vrátit k úpravám.");
+  const inIdx = r.index ? r.index.indexed : r.in_index;
+  const approved = r.status === "schvaleno";
+  if (!inIdx && (approved || r.unverified_mode) && (r.index?.reason || r.in_index === false)) {
+    const why = r.index?.reason || "dokument v indexu je jiná verze, nebo ještě není zaindexovaný";
+    if (why !== "žádná potvrzená změna") w.push("Chatbot tyto změny zatím nepoužívá: " + esc(why) + ". Doplní se po nahrání / přeindexování této verze dokumentu.");
+  }
+  if ((r.history || []).some(h => h.action === "detekce_auto") && !approved)
+    w.push("Kontrolu založila automatická detekce při indexaci. Projděte nalezená místa, opravte je a odešlete ke schválení.");
+  const info = !inIdx ? "" : approved
+    ? '<p class="note">✓ Schválené změny jsou v indexu – chatbot je použije u otázek typu „Co se změnilo v …?“</p>'
+    : '<p class="note">◐ Chatbot tyto změny už používá jako <b>neověřené</b> (v odpovědi to uvede). Každá uložená úprava se tam hned promítne, po schválení budou ověřené.</p>';
+  const last = (r.history || []).slice().reverse().find(h => h.action === "vratit");
+  if (r.status === "koncept" && last) w.push(`Vráceno k úpravám (${esc(last.user)}): ${esc(last.detail)}`);
+  $("warnings").innerHTML = w.map(t => `<p class="warn">${t}</p>`).join("") + info;
+  $("viewer").hidden = !(r.source?.pages || []).length;
+  const pages = (r.source?.pages || []).map((_, i) => i + 1);
+  page = items.find(i => i.page)?.page || 1;
+  $("pageSel").innerHTML = pages.map(p => {
+    const n = items.filter(i => i.page === p).length;
+    return `<option value="${p}">str. ${p}${n ? " · " + n + " změn" : ""}</option>`;
+  }).join("");
+  $("history").innerHTML = (r.history || []).slice().reverse().map(h =>
+    `<li><b>${esc(ACTIONS[h.action] || h.action)}</b> ${esc(h.detail || "")}<br><small>${esc(fmt(h.at))} · ${esc(h.user)}${h.role ? " (" + esc(h.role) + ")" : ""}</small></li>`).join("");
+  renderAll();
+  showPage(page);
+}
+
+function renderAll() { renderButtons(); renderItems(); renderOverlay(); renderCounts(); }
+
+function renderButtons() {
+  const ro = !R.can_edit;
+  $("save").disabled = ro || !dirty;
+  $("submit").hidden = !R.can_submit; $("submit").disabled = dirty;
+  $("approve").hidden = !R.can_approve; $("return").hidden = !R.can_return;
+  $("redetect").hidden = !R.can_redetect;
+  $("addManual").disabled = ro; $("draw").disabled = ro; $("comment").disabled = ro;
+  $("saveNote").textContent = dirty ? "Máte neuložené úpravy." : "";
+  if (dirty) { $("submit").title = $("approve").title = "Nejdřív uložte úpravy"; } else { $("submit").title = $("approve").title = ""; }
+}
+
+function renderCounts() {
+  const acc = items.filter(i => i.accepted).length;
+  $("counts").innerHTML = `<span>Potvrzené změny <b>${acc}</b></span><span>Není změna <b>${items.length - acc}</b></span>
+    <span>Ručně přidané <b>${items.filter(i => i.source === "manual").length}</b></span>
+    <span>Upravený text <b>${items.filter(i => i.source === "auto" && i.text !== i.original_text).length}</b></span>`;
+  const f = [["all", "Vše"], ["acc", "Potvrzené"], ["rej", "Není změna"], ["man", "Ruční"]];
+  $("itemFilter").innerHTML = f.map(([k, l]) => `<button class="chip" data-f="${k}" aria-pressed="${itemFilter === k}">${l}</button>`).join("");
+  $("itemFilter").querySelectorAll("button").forEach(b => b.onclick = () => { itemFilter = b.dataset.f; renderAll(); });
+}
+
+function visible(it) {
+  return itemFilter === "all" || (itemFilter === "acc" && it.accepted) || (itemFilter === "rej" && !it.accepted) || (itemFilter === "man" && it.source === "manual");
+}
+
+function highlightCtx(ctx, text) {
+  if (!ctx) return "";
+  const i = ctx.indexOf(text);
+  return i < 0 ? esc(ctx) : esc(ctx.slice(0, i)) + "<mark>" + esc(text) + "</mark>" + esc(ctx.slice(i + text.length));
+}
+
+function renderItems() {
+  const ro = !R.can_edit;
+  const list = items.map((it, n) => [it, n]).filter(([it]) => visible(it));
+  $("items").innerHTML = list.length ? list.map(([it, n]) => `
+    <div class="item ${it.accepted ? "" : "rejected"} ${sel === it.id ? "sel" : ""} ${it._dirty ? "dirty" : ""}" data-id="${esc(it.id)}">
+      <div class="top">
+        <b>#${n + 1}</b>
+        <span class="loc" title="Ukázat na stránce">${esc(it.location || (it.page ? "str. " + it.page : "bez umístění"))}</span>
+        ${it.source === "manual" ? '<span class="pill manual">ručně</span>' : ""}
+        <span class="sp"></span>
+        <select data-f="kind" ${ro ? "disabled" : ""} aria-label="Typ změny">${Object.entries(KINDS).map(([k, l]) => `<option value="${k}" ${it.kind === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <label class="check"><input type="checkbox" data-f="accepted" ${it.accepted ? "checked" : ""} ${ro ? "disabled" : ""}> Je to změna</label>
+        ${it.source === "manual" && !ro ? '<button class="small danger" data-del title="Odebrat ručně přidané místo">✕</button>' : ""}
+      </div>
+      <textarea class="txt" data-f="text" rows="${Math.min(6, Math.max(1, Math.ceil((it.text || "").length / 70)))}" ${ro ? "readonly" : ""} aria-label="Text změny">${esc(it.text)}</textarea>
+      ${it.source === "auto" && it.text !== it.original_text ? `<p class="orig">Původně nalezeno: „${esc(it.original_text)}“</p>` : ""}
+      ${it.source === "manual" && !ro
+        ? `<textarea data-f="context" rows="2" placeholder="Kontext (odstavec, kde změna je)" aria-label="Kontext">${esc(it.context || "")}</textarea>`
+        : it.context ? `<p class="ctx">${highlightCtx(it.context, it.original_text || it.text)}</p>` : ""}
+      <input type="text" data-f="note" value="${esc(it.note || "")}" ${ro ? "readonly" : ""} placeholder="Poznámka (proč, odkaz na požadavek …)" maxlength="2000" aria-label="Poznámka">
+    </div>`).join("") : `<p class="note">${items.length ? "Žádné místo v tomto filtru." : "Detekce nenašla žádné vyznačené místo. Pokud dokument změny má, přidejte je ručně nebo je vyznačte na stránce."}</p>`;
+
+  $("items").querySelectorAll(".item").forEach(el => {
+    const it = items.find(i => i.id === el.dataset.id);
+    el.querySelectorAll("[data-f]").forEach(inp => {
+      const f = inp.dataset.f;
+      const upd = () => {
+        it[f] = inp.type === "checkbox" ? inp.checked : inp.value;
+        it._dirty = true; markDirty();
+        if (f === "accepted" || f === "kind") { renderAll(); }
+      };
+      inp.addEventListener(inp.type === "checkbox" || inp.tagName === "SELECT" ? "change" : "input", upd);
+    });
+    el.querySelector(".loc").onclick = () => select(it.id, true);
+    el.addEventListener("focusin", () => { if (sel !== it.id) { sel = it.id; markSel(); if (it.page && it.page !== page) showPage(it.page); } });
+    const del = el.querySelector("[data-del]");
+    if (del) del.onclick = () => { items = items.filter(i => i !== it); markDirty(); renderAll(); };
+  });
+}
+
+function markDirty() { dirty = true; renderButtons(); renderCounts(); }
+
+function markSel() {
+  document.querySelectorAll(".item").forEach(e => e.classList.toggle("sel", e.dataset.id === sel));
+  renderOverlay();
+}
+
+function select(id, scroll) {
+  sel = id; const it = items.find(i => i.id === id);
+  if (it?.page && it.page !== page) showPage(it.page);
+  markSel();
+  if (scroll) document.querySelector(`.item[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+// ---------------------------------------------------------------- náhled stránky
+function showPage(p) {
+  const pages = R.source?.pages || [];
+  if (!pages.length) return;
+  page = Math.max(1, Math.min(pages.length, p));
+  $("pageSel").value = page;
+  $("pageImg").src = `/api/zmeny/stranka?doc=${enc(R.document)}&page=${page}&v=${enc(R.source.sha || "")}`;
+  renderOverlay();
+  const it = items.find(i => i.id === sel);
+  if (it?.rects?.length && it.page === page) {
+    const [w, h] = pages[page - 1], box = $("pagebox");
+    requestAnimationFrame(() => { box.scrollTop = Math.max(0, it.rects[0][1] / h * box.scrollHeight - box.clientHeight / 3); });
+  }
+}
+
+function renderOverlay() {
+  const pages = R?.source?.pages || [];
+  if (!pages.length) return;
+  const [w, h] = pages[page - 1];
+  const svg = $("overlay");
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  svg.innerHTML = items.map((it, n) => [it, n]).filter(([it]) => it.page === page && it.rects?.length).map(([it, n]) =>
+    it.rects.map((r, k) => `<rect class="r ${it.accepted ? "" : "rejected"} ${it.source === "manual" ? "manual" : ""} ${sel === it.id ? "sel" : ""}"
+      data-id="${esc(it.id)}" x="${r[0] - 1.5}" y="${r[1] - 1.5}" width="${r[2] - r[0] + 3}" height="${r[3] - r[1] + 3}" rx="2"><title>#${n + 1} ${esc(it.text).slice(0, 120)}</title></rect>`
+      + (k === 0 ? `<text class="n" x="${r[0] - 2}" y="${r[1] - 3}" text-anchor="end">${n + 1}</text>` : "")).join("")).join("");
+  svg.querySelectorAll("rect.r").forEach(el => el.onclick = e => { if (!drawing) { e.stopPropagation(); select(el.dataset.id, true); } });
+}
+
+$("prev").onclick = () => showPage(page - 1);
+$("next").onclick = () => showPage(page + 1);
+$("pageSel").onchange = () => showPage(+$("pageSel").value);
+
+// Ruční vyznačení oblasti: táhnout myší přes text → backend vrátí slova v oblasti → nové ruční místo
+$("draw").onclick = () => {
+  drawing = !drawing; $("draw").setAttribute("aria-pressed", drawing);
+  $("pagebox").classList.toggle("drawing", drawing);
+  $("drawNote").textContent = drawing ? "Táhněte myší přes text na stránce." : "";
+};
+(() => {
+  const svg = $("overlay"); let start = null, draft = null;
+  const pt = e => { const p = svg.createSVGPoint(); p.x = e.clientX; p.y = e.clientY; return p.matrixTransform(svg.getScreenCTM().inverse()); };
+  svg.addEventListener("pointerdown", e => {
+    if (!drawing) return;
+    start = pt(e); svg.setPointerCapture(e.pointerId);
+    draft = document.createElementNS("http://www.w3.org/2000/svg", "rect"); draft.setAttribute("class", "draft"); svg.appendChild(draft);
+  });
+  svg.addEventListener("pointermove", e => {
+    if (!start) return; const p = pt(e);
+    draft.setAttribute("x", Math.min(start.x, p.x)); draft.setAttribute("y", Math.min(start.y, p.y));
+    draft.setAttribute("width", Math.abs(p.x - start.x)); draft.setAttribute("height", Math.abs(p.y - start.y));
+  });
+  svg.addEventListener("pointerup", async e => {
+    if (!start) return; const p = pt(e), s = start; start = null;
+    const box = [Math.min(s.x, p.x), Math.min(s.y, p.y), Math.max(s.x, p.x), Math.max(s.y, p.y)];
+    if (box[2] - box[0] < 4 || box[3] - box[1] < 4) { draft.remove(); return; }
+    $("drawNote").innerHTML = '<span class="spinner"></span>Čtu text…';
+    try {
+      const r = await api("/api/zmeny/vyber?doc=" + enc(R.document), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ page, box }) });
+      const it = { id: "new-" + Math.random().toString(36).slice(2, 10), source: "manual", page, location: "str. " + page, text: r.text || "",
+                   context: "", kind: "zmena", accepted: true, note: "", rects: r.rects, original_text: "", _dirty: true };
+      items.push(it); items.sort((a, b) => (a.page || 0) - (b.page || 0) || ((a.rects?.[0]?.[1]) || 0) - ((b.rects?.[0]?.[1]) || 0));
+      sel = it.id; markDirty(); renderAll();
+      $("drawNote").textContent = r.text ? "Přidáno – zkontrolujte text v seznamu." : "V oblasti není text – doplňte ho ručně.";
+      $("draw").click();
+      select(it.id, true);
+    } catch (err) { $("drawNote").innerHTML = `<span class="err">${esc(err.message)}</span>`; }
+    finally { draft?.remove(); }
+  });
+})();
+
+$("addManual").onclick = () => {
+  const it = { id: "new-" + Math.random().toString(36).slice(2, 10), source: "manual", page: R.source?.pages?.length ? page : null,
+               location: R.source?.pages?.length ? "str. " + page : "", text: "", context: "", kind: "zmena", accepted: true, note: "",
+               rects: [], original_text: "", _dirty: true };
+  items.push(it); sel = it.id; itemFilter = "all"; markDirty(); renderAll();
+  const el = document.querySelector(`.item[data-id="${CSS.escape(it.id)}"] textarea`);
+  el?.scrollIntoView({ block: "center" }); el?.focus();
+};
+$("comment").addEventListener("input", markDirty);
+
+// ---------------------------------------------------------------- uložení a schvalování
+async function save() {
+  const body = { rev: R.rev, comment: $("comment").value,
+                 items: items.map(({ _dirty, original_text, source, ...it }) => ({ ...it, id: it.id.startsWith("new-") ? null : it.id })) };
+  const empty = items.filter(i => i.accepted && !i.text.trim());
+  if (empty.length) { $("saveNote").innerHTML = `<span class="err">${empty.length} potvrzených míst nemá text. Doplňte ho, nebo je odeberte.</span>`; return false; }
+  $("save").disabled = true; $("saveNote").innerHTML = '<span class="spinner"></span>Ukládám…';
+  try {
+    show(await api("/api/zmeny/kontrola?doc=" + enc(R.document), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+    $("saveNote").textContent = "Uloženo."; loadList(); return true;
+  } catch (e) {
+    $("saveNote").innerHTML = `<span class="err">${esc(e.message)}</span>`; $("save").disabled = false;
+    if (e.status === 409) $("saveNote").innerHTML += ' <button class="small" id="reload">Načíst znovu</button>', $("reload").onclick = () => { dirty = false; open(R.document); };
+    return false;
+  }
+}
+$("save").onclick = save;
+
+async function act(action, comment = "") {
+  try {
+    show(await api("/api/zmeny/akce?doc=" + enc(R.document), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, rev: R.rev, comment }) }));
+    loadList();
+  } catch (e) { $("saveNote").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+
+$("submit").onclick = async () => {
+  if (dirty && !await save()) return;
+  const acc = items.filter(i => i.accepted).length;
+  if (await ask("Odeslat ke schválení?", `Kontrola obsahuje <b>${acc}</b> potvrzených změn. Správce předpisů ji pak schválí nebo vrátí k úpravám. Do schválení ji jde dál upravovat.`, { ok: "Odeslat" })) act("odeslat");
+};
+$("approve").onclick = async () => {
+  if (dirty && !await save()) return;
+  const acc = items.filter(i => i.accepted), rej = items.length - acc.length;
+  const list = acc.slice(0, 8).map(i => `<li>${esc(i.location)} – ${esc(i.text.slice(0, 90))}${i.text.length > 90 ? "…" : ""}</li>`).join("");
+  if (await ask("Schválit změny?", `Schvalujete <b>${acc.length}</b> změn${rej ? ` (${rej} míst označeno „není změna“)` : ""}:<ul>${list}</ul>${acc.length > 8 ? `<p>… a dalších ${acc.length - 8}.</p>` : ""}<p>Schválená kontrola bude jen pro čtení.</p>`, { ok: "✓ Schválit" })) act("schvalit");
+};
+$("return").onclick = async () => {
+  const c = await ask("Vrátit k úpravám", "Napište, co je potřeba opravit. Komentář uvidí autor kontroly.", { input: true, ok: "Vrátit", placeholder: "Např.: Chybí změna v čl. 4.2, bod 3 není změna." });
+  if (c !== null) c.trim() ? act("vratit", c) : ($("saveNote").innerHTML = '<span class="err">Komentář je povinný.</span>');
+};
+$("delete").onclick = async () => {
+  if (!await ask("Smazat kontrolu?", `Kontrola dokumentu <b>${esc(R.document)}</b> se smaže i s historií. Dokument samotný zůstane. Nejde to vrátit.`, { ok: "Smazat" })) return;
+  try { await api("/api/zmeny/kontrola?doc=" + enc(R.document), { method: "DELETE" }); R = null; dirty = false; $("review").hidden = true; history.replaceState(null, "", "/zmeny"); loadList(); }
+  catch (e) { $("saveNote").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+};
+
+window.addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
+
+const q = new URLSearchParams(location.search);
+loadFiles().then(() => { if (q.get("file")) $("blob").value = q.get("file"); });   // odkaz z /dokumenty
+loadList();
+if (q.get("doc")) open(q.get("doc"));
+</script>
+</body>
+</html>

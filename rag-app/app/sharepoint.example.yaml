@@ -1,0 +1,33 @@
+# SharePoint → Blob Storage: které lokality a složky kopírovat (app/sharepoint.py)
+#
+# Konfigurace se edituje na stránce /sharepoint (jen Admin) a ukládá se do Blob Storage
+# (_sharepoint/config.yaml v kontejneru dokumentů). Tento soubor (app/sharepoint.example.yaml) je vzor – použije se,
+# dokud na stránce nic neuložíte (nebo přes SP_CONFIG_FILE pro CLI).
+#
+# Přístup: app registrace s client secretem (SP_TENANT_ID, SP_CLIENT_ID, SP_CLIENT_SECRET),
+# Microsoft Graph → Application permission Sites.Selected + admin consent, na každou lokalitu
+# udělené oprávnění Read (Grant-PnPAzureADAppSitePermission).
+
+# Výchozí hodnoty pro všechny zdroje (každý zdroj je může přepsat)
+defaults:
+  recursive: true          # i podsložky
+  extensions: []           # prázdné = všechny soubory; např. [.pdf, .docx] = jen tyto
+  delete_removed: true     # soubor smazaný na SharePointu → smazat i z Blob Storage (a synchronizace ho odebere z indexu)
+  max_file_mb: 200         # větší soubory se přeskočí
+  metadata_sidecar: true   # vedle souboru uložit <soubor>.sharepoint.json se všemi metadaty (sloupce knihovny, autor, verze…)
+
+sources:
+  - name: provoz                                   # krátký identifikátor (písmena, číslice, - _)
+    site: https://TENANT.sharepoint.com/sites/Provoz
+    library: Dokumenty                             # knihovna dokumentů; vynechat = výchozí knihovna lokality
+    folders:                                       # cesty uvnitř knihovny; "/" = celá knihovna
+      - Směrnice
+      - Manuály/2026
+    target: sharepoint/provoz                      # složka v Blob Storage (výchozí sharepoint/<name>)
+    doctype: smernice                              # typ dokumentu pro filtr v chatu (volitelné)
+
+  # - name: bezpecnost
+  #   site: https://TENANT.sharepoint.com/sites/Bezpecnost
+  #   folders: ["/"]
+  #   extensions: [.pdf, .docx]
+  #   enabled: false                               # dočasně vypnout bez mazání

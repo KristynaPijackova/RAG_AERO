@@ -28,13 +28,16 @@ automaticky přejde na čisté hybridní vyhledávání. Režim je vidět u zdro
 | Soubor | Obsah |
 |---|---|
 | [app/config.py](app/config.py) | Všechny parametry (chunking, vyhledávání, prompt) – přepisují se env proměnnými |
-| [app/prompts/system.md](app/prompts/system.md) | Systémový prompt (čte se při každém dotazu) |
+| [app/prompts/system.md](app/prompts/system.md) | Výchozí systémový prompt (čte se při každém dotazu) |
+| [app/prompty.py](app/prompty.py) | Všechny prompty: úprava na stránce /prompty (Admin), osobní test a návrhy uživatelů |
 | [app/azure_clients.py](app/azure_clients.py) | REST volání OpenAI / Search / Storage s Entra ID tokeny, retry na 429, streaming |
 | [app/chunking.py](app/chunking.py) | Extrakce textu a metadat, základní strategie (fixed, headings), náhled úseků |
 | [app/chunkers.py](app/chunkers.py) | Registr 7 strategií chunkingu (tokens, sentences, recursive, semantic, parent_child …) a obohacení úseků |
 | [app/tokens.py](app/tokens.py) | Počítání a dělení po tokenech (tiktoken) |
-| [app/docintel.py](app/docintel.py) | Volitelná extrakce přes Document Intelligence (OCR, tabulky, nadpisy z PDF) |
+| [app/cu.py](app/cu.py) | Extrakce přes Content Understanding prebuilt-layout (OCR, tabulky, nadpisy z PDF) – `RAG_EXTRACTOR=cu` |
+| [app/docintel.py](app/docintel.py) | Původní extrakce přes Document Intelligence (`RAG_EXTRACTOR=docintel`, pro srovnání) |
 | [docs/TECHNICKY_PRUVODCE.md](docs/TECHNICKY_PRUVODCE.md) | **Technický průvodce**: všechny techniky, parametry, evaluace, odkazy na MS Learn |
+| [app/zmeny.py](app/zmeny.py), [app/zmeny_api.py](app/zmeny_api.py), [static/zmeny.html](static/zmeny.html) | Změny v předpisu: detekce vyznačených změn (PDF zvýraznění/anotace, DOCX revize), kontrola a schválení správcem (`/zmeny`) |
 | [app/rag.py](app/rag.py) | Indexace, přeindexování, vyhledávání (4 režimy + filtry), odpověď |
 | [app/main.py](app/main.py) | API (viz níže) |
 | [static/index.html](static/index.html) | Frontend (bez buildu, čisté HTML + JS) |
@@ -52,8 +55,8 @@ Místa jsou v kódu označená `# WORKSHOP:`.
 |---|---|
 | Režim vyhledávání, počet úryvků, filtr typu dokumentu | panel *Vyhledávání* ve frontendu, nebo `--mode`, `--top-k`, `--doc-type` ve skriptech |
 | Chunking (strategie, délka, překryv) | panel *Chunking* → *Přeindexovat všechny dokumenty*, nebo `ingest --from-blob --reset --strategy headings --size 1200` |
-| Prompt (tón, jazyk, „nevím“) | `app/prompts/system.md`, pak nasadit |
-| Výchozí hodnoty | env proměnné `RAG_CHUNK_STRATEGY`, `RAG_CHUNK_CHARS`, `RAG_CHUNK_OVERLAP`, `RAG_SEARCH_MODE`, `RAG_TOP_K`, `RAG_VECTOR_K`, `RAG_HISTORY_MESSAGES` |
+| Prompt (tón, jazyk, „nevím“) | stránka /prompty (bez nasazení), nebo výchozí `app/prompts/system.md` a nasadit |
+| Výchozí hodnoty | env proměnné `RAG_CHUNK_STRATEGY` (výchozí `structure_parent`), `RAG_EXPAND_REFS`, `RAG_CHUNK_CHARS`, `RAG_CHUNK_OVERLAP`, `RAG_SEARCH_MODE`, `RAG_TOP_K`, `RAG_VECTOR_K`, `RAG_HISTORY_MESSAGES` |
 | Typ dokumentu | při nahrání (pole ve frontendu, `--doc-type`), nebo název souboru `TYP__nazev.pdf` |
 
 Zapnutý *Debug* ve frontendu ukáže vrácené úryvky a celý prompt poslaný modelu.

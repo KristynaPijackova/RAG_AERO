@@ -5,6 +5,8 @@ Otázka → odpověď s citacemi (celý RAG průchod).
     python -m scripts.ask "Kdo schvaluje výjimky?" --mode hybrid --top-k 8 --debug
     python -m scripts.ask "Kdo schvaluje výjimky?" --rewrite llm --min-score 1.5
     python -m scripts.ask "Kdo schvaluje výjimky?" --check fix     # ověřit/opravit tvrzení proti úryvkům
+    python -m scripts.ask "Vyjmenuj všechny lhůty" --source smernice.pdf   # projde celý dokument (RAG_DOC_SCAN)
+    python -m scripts.ask "Vyjmenuj všechny lhůty" --source smernice.pdf --doc-scan off   # jen vyhledávání
 """
 from __future__ import annotations
 
@@ -18,9 +20,26 @@ def main() -> None:
     add_search_args(p)
     add_check_arg(p)
     p.add_argument("--debug", action="store_true", help="vypsat i dotazy a zprávy poslané modelu")
+    p.add_argument("--depth", choices=["fast", "thorough"], default=None,
+                   help="fast = bez smyček a volání modelu navíc, thorough = dohledávání okolí + celý dokument (výchozí RAG_DEPTH)")
+    p.add_argument("--explore", choices=["off", "cut", "llm"], default=None,
+                   help="dohledat okolí useknutých/neúplných úryvků (výchozí RAG_EXPLORE)")
+    p.add_argument("--doc-scan", choices=["auto", "off"], default=None,
+                   help="s --source: projít celý dokument, když se vejde (výchozí RAG_DOC_SCAN)")
     a = p.parse_args()
 
-    res = rag.answer(a.question, debug=a.debug, answer_check=a.check, **search_params(a))
+    res = rag.answer(a.question, debug=a.debug, answer_check=a.check, source=a.source, doc_scan=a.doc_scan, explore=a.explore, depth=a.depth,
+                     **search_params(a))
+    if (scan := (res.get("query") or {}).get("doc_scan")):
+        pass
+    if (x := (res.get("query") or {}).get("explore")) and x.get("rounds"):
+        print("Dohledání okolí:", "; ".join(f"{r.get('kind')} {r.get('stav', '')} +{r.get('added', 0)}"
+                                             + (f" („{r['hledat']}“)" if r.get("hledat") else "") for r in x["rounds"]), "
+")
+    if (scan := (res.get("query") or {}).get("doc_scan")):
+        print(f"Průchod dokumentem: {scan.get('status')} – {res.get('mode')}"
+              + (f" ({scan['reason']})" if scan.get("reason") else "") + "
+")
     if a.debug and "debug" in res:
         print("Dotazy do vyhledávání:", " | ".join(res["debug"]["queries"]))
         for m in res["debug"]["messages"]:

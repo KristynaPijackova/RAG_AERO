@@ -73,6 +73,29 @@
   .plan div { background: var(--bubble); border-radius: 10px; padding: 8px 12px; font-size: 13px; }
   .plan b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
   .plan small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+  /* Karta dokumentu z úvodní strany */
+  .dtitle { font-weight: 600; }
+  .code { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); margin-right: 6px; white-space: nowrap; }
+  .dtype { font-size: 12px; color: var(--muted); }
+  .fname { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .dsum { font-size: 13.5px; color: var(--text); margin: 4px 0 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .dmeta { font-size: 12.5px; color: var(--muted); display: flex; gap: 4px 12px; flex-wrap: wrap; }
+  .chips { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+  .chip { font-size: 11.5px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); background: var(--bg); cursor: pointer; }
+  .chip:hover { color: var(--accent); border-color: var(--accent); }
+  .nocard { font-size: 12.5px; color: var(--warn); }
+  .vbadge { display: inline-block; font-size: 12px; color: var(--warn); border: 1px solid currentColor; border-radius: 6px; padding: 0 6px; margin-left: 6px; vertical-align: 1px; }
+  .vbadge.future { color: var(--muted); }
+  .dvalid { font-size: 12.5px; color: var(--warn); }
+  tr.detail td { background: var(--side); }
+  .meta-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+  .meta-form .wide { grid-column: 1 / -1; }
+  .meta-form textarea { padding: 7px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); font: inherit; font-size: 14px; min-height: 70px; resize: vertical; }
+  .meta-form input[readonly], .meta-form textarea[readonly] { border-color: transparent; background: transparent; padding-left: 0; }
+  .meta-btns { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+  .searchbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .searchbar input[type=search] { width: 340px; }
+  .searchinfo { font-size: 13px; color: var(--muted); }
   @media (max-width: 640px) {
     .acts { justify-content: flex-start; }
   }
@@ -82,7 +105,12 @@
 <header class="top">
   <div class="logo" aria-hidden="true">LP</div>
   <h1>Dokumenty</h1>
+  <a class="back admin-only" href="/sharepoint">SharePoint zdroje</a>
+  <a class="back" href="/citelnost">Čitelnost předpisů</a>
+  <a class="back" href="/zmeny">Změny v předpisu</a>
+  <a class="back" href="/vazby" id="vazbyLink" hidden>Vazby předpisů</a>
   <a class="back" href="/evaluace">Evaluace</a>
+  <a class="back" href="/statistiky">Statistiky</a>
   <a class="back" href="/">← Zpět do chatu</a>
   <a class="back" href="/auth/logout" data-logout hidden>Odhlásit</a>
 </header>
@@ -128,13 +156,28 @@
       <span class="hint" id="syncStatus" role="status"></span>
     </div>
     <div class="plan" id="syncResult" hidden></div>
+    <p class="hint">Karta dokumentu (číslo, název, o čem dokument je, rozsah platnosti, garant, účinnost, klíčová slova)
+      se vytahuje z úvodní strany při každém nahrání. U dokumentů zaindexovaných dřív ji doplní tlačítko níž –
+      bez nového chunkingu, 1 volání modelu na dokument (uložené karty se znovu nepočítají).</p>
+    <div class="btns">
+      <button type="button" class="btn" id="metaRefresh">Doplnit karty dokumentů z úvodních stran</button>
+      <label class="hint"><input type="checkbox" id="metaForce"> znovu i u dokumentů, které kartu mají</label>
+      <span class="hint" id="metaStatus" role="status"></span>
+    </div>
   </section>
 
   <section class="card" aria-labelledby="hDocs">
     <div class="bar">
       <h2 id="hDocs">Dokumenty v indexu</h2>
-      <input type="search" id="filter" placeholder="Hledat podle názvu…" aria-label="Hledat dokument podle názvu">
+      <form class="searchbar" id="searchForm" role="search">
+        <input type="search" id="filter" placeholder="Název, číslo, téma, garant…" aria-label="Hledat dokument">
+        <button type="submit" class="btn" title="Prohledat karty dokumentů podle významu (fulltext + vektory)">Hledat podle obsahu</button>
+      </form>
     </div>
+    <p class="hint">Psaním se filtruje podle názvu, čísla, garanta, klíčových slov i textu „o čem dokument je“.
+      <b>Hledat podle obsahu</b> prohledá karty dokumentů v indexu i podle významu („kdo smí do hangáru“)
+      a seřadí dokumenty podle relevance.</p>
+    <div class="searchinfo" id="searchInfo" hidden></div>
     <div class="stats" id="stats"></div>
     <div class="tbl"><table>
       <thead><tr><th>Dokument</th><th class="num">Úseků</th><th style="text-align:right">Akce</th></tr></thead>
@@ -216,36 +259,133 @@ const drop = $("drop");
 ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
 drop.addEventListener("drop", e => upload([...e.dataTransfer.files]));
 
-// --- Seznam dokumentů ---
-let DOCS = [];
+// --- Seznam dokumentů + karta z úvodní strany ---
+let DOCS = [], RESULTS = null, OPEN = null;
+const CAN_EDIT = () => document.documentElement.dataset.role === "admin";
+const FIELDS = [["code", "Číslo"], ["title", "Název"], ["summary", "O čem dokument je", "area"], ["scope", "Rozsah platnosti", "area"],
+  ["owner", "Garant"], ["approved_by", "Schválil"], ["valid_from", "Účinnost od", "date"], ["version", "Verze / vydání"],
+  ["replaces", "Nahrazuje / ruší", "list"], ["keywords", "Klíčová slova", "list"],
+  ["abbreviations", "Zkratky (ZKRATKA = význam, každá na řádek)", "dict"]];
+const czDate = iso => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || ""); return m ? `${+m[3]}. ${+m[2]}. ${m[1]}` : ""; };
+const plural = (n, a, b, c) => n === 1 ? a : n >= 2 && n <= 4 ? b : c;
+function haystack(d) {
+  return [d.name, d.title, d.code, d.summary, d.scope, d.owner, d.approved_by, d.doc_type, ...(d.keywords || []), ...(d.replaces || []),
+    ...Object.entries(d.abbreviations || {}).flat()]
+    .filter(Boolean).join(" ").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+}
+function docCell(d) {
+  const hasCard = d.code || d.summary || (d.keywords || []).length;
+  const meta = [d.owner && `Garant: ${esc(d.owner)}`, d.valid_from && `Účinnost od ${czDate(d.valid_from)}`, d.version && `Verze ${esc(d.version)}`]
+    .filter(Boolean).join("</span><span>");
+  const v = d.validity;
+  const vbadge = v ? ` <span class="vbadge ${v.state}" title="${esc(v.label)}">${v.state === "future" ? "⏳ zatím neúčinný" : "⚠ nahrazeno"}</span>` : "";
+  return `<div>${d.code ? `<span class="code">${esc(d.code)}</span>` : ""}<span class="dtitle">${esc(d.title || d.name)}</span>${vbadge}
+      ${d.doc_type ? ` <span class="dtype">· ${esc(d.doc_type)}</span>` : ""}</div>
+    ${d.title && d.title !== d.name ? `<div class="fname">${esc(d.name)}</div>` : ""}
+    ${d.summary ? `<div class="dsum" title="${esc(d.summary)}">${esc(d.summary)}</div>` : ""}
+    ${meta ? `<div class="dmeta"><span>${meta}</span></div>` : ""}
+    ${v ? `<div class="dvalid">${esc(v.label)}${v.by ? ` · <a href="#" data-goto="${esc(v.by)}">${esc(v.by_code || v.by)}</a>` : ""}</div>` : ""}
+    ${(d.keywords || []).length ? `<div class="chips">${d.keywords.map(k => `<button type="button" class="chip" data-kw="${esc(k)}" title="Najít dokumenty k tématu">${esc(k)}</button>`).join("")}</div>` : ""}
+    ${hasCard ? "" : `<div class="nocard">bez karty dokumentu – doplňte ji tlačítkem v sekci Synchronizace</div>`}`;
+}
+function detailRow(d) {
+  const ro = CAN_EDIT() ? "" : " readonly";
+  const val = (k, t) => t === "list" ? (d[k] || []).join(", ") : t === "dict" ? Object.entries(d[k] || {}).map(([a, m]) => `${a} = ${m}`).join("\n")
+    : (d[k] || "");
+  const inputs = FIELDS.map(([k, label, t]) => {
+    const id = `m_${k}`;
+    const ctrl = t === "area" || t === "dict" ? `<textarea id="${id}" data-k="${k}"${t === "dict" ? ' rows="6"' : ""}${ro}>${esc(val(k, t))}</textarea>`
+      : `<input id="${id}" data-k="${k}" type="${t === "date" ? "date" : "text"}" value="${esc(val(k, t))}"${ro}>`;
+    return `<div class="field${t === "area" || t === "dict" ? " wide" : ""}"><label for="${id}">${label}${t === "list" ? " (oddělte čárkou)" : ""}</label>${ctrl}</div>`;
+  }).join("");
+  const src = { manual: "ručně upraveno", llm: "vytaženo modelem", rules: "vytaženo pravidly" }[(d.meta_source || "").split(" ")[0]] || d.meta_source || "";
+  return `<tr class="detail"><td colspan="3"><div class="meta-form" data-name="${esc(d.name)}">${inputs}</div>
+    <div class="meta-btns">${CAN_EDIT() ? `<button type="button" class="btn primary" data-save="${esc(d.name)}">Uložit kartu</button>` : ""}
+      <span class="hint">${src ? "Zdroj: " + esc(src) + ". " : ""}${CAN_EDIT() ? "Ruční úprava má přednost před automatikou a přežije přeindexování." : ""}</span>
+      <span class="hint" id="metaSaveStatus" role="status"></span></div></td></tr>`;
+}
 function drawDocs() {
-  const q = $("filter").value.trim().toLowerCase();
-  const rows = DOCS.filter(d => !q || d.name.toLowerCase().includes(q));
+  const q = $("filter").value.trim().toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+  const words = q.split(/\s+/).filter(Boolean);
+  const rows = RESULTS || DOCS.filter(d => !words.length || words.every(w => haystack(d).includes(w)));
+  const chunksOf = Object.fromEntries(DOCS.map(d => [d.name, d.chunks]));
   const enc = encodeURIComponent;
   $("docs").innerHTML = rows.length ? rows.map(d => `<tr>
-      <td class="name">${esc(d.name)}</td><td class="num">${d.chunks}</td>
+      <td class="name">${docCell(d)}</td><td class="num">${chunksOf[d.name] ?? d.chunks ?? ""}</td>
       <td><div class="acts">
+        <button type="button" class="act" data-card="${esc(d.name)}" aria-expanded="${OPEN === d.name}" title="Karta dokumentu z úvodní strany">ⓘ Karta</button>
         <a class="act" href="/?view=${enc(d.name)}" title="Otevřít dokument v náhledu v chatu">📄 Náhled</a>
         <a class="act" href="/?scope=${enc(d.name)}" title="Otevřít chat, který hledá jen v tomto dokumentu">🔎 Ptát se</a>
         <a class="act" href="/chunking?file=${enc(d.name)}" title="Porovnat strategie chunkingu na tomto dokumentu">✂ Chunking</a>
+        <a class="act" href="/citelnost?file=${enc(d.name)}" title="Zpětná vazba autorovi: jak dokument upravit, aby s ním AI lépe pracovala">🧾 Čitelnost</a>
+        <a class="act" href="/zmeny?file=${enc(d.name)}" title="Najít vyznačené změny v této verzi a poslat je ke schválení">✎ Změny</a>
         <button type="button" class="act del admin-only" data-del="${esc(d.name)}">Smazat</button>
-      </div></td></tr>`).join("")
+      </div></td></tr>${OPEN === d.name ? detailRow(DOCS.find(x => x.name === d.name) || d) : ""}`).join("")
     : `<tr><td colspan="3" class="empty">${DOCS.length ? "Žádný dokument neodpovídá hledání." : "Zatím žádné dokumenty."}</td></tr>`;
 }
 async function loadDocs() {
   try {
     DOCS = await api("/api/documents"); drawDocs();
     const chunks = DOCS.reduce((n, d) => n + d.chunks, 0);
+    const cards = DOCS.filter(d => d.code || d.summary || (d.keywords || []).length).length;
     $("stats").innerHTML = `<div class="stat"><b>${DOCS.length}</b><span>dokumentů</span></div>` +
-      `<div class="stat"><b>${chunks.toLocaleString("cs-CZ")}</b><span>úseků v indexu</span></div>`;
+      `<div class="stat"><b>${chunks.toLocaleString("cs-CZ")}</b><span>úseků v indexu</span></div>` +
+      `<div class="stat"><b>${cards}</b><span>${plural(cards, "dokument má", "dokumenty mají", "dokumentů má")} kartu z úvodní strany</span></div>`;
   } catch (e) { $("docs").innerHTML = `<tr><td colspan="3" class="empty" style="color:var(--error)">${esc(e.message)}</td></tr>`; }
 }
-$("filter").addEventListener("input", drawDocs);
+function clearResults() { RESULTS = null; $("searchInfo").hidden = true; }
+$("filter").addEventListener("input", () => { clearResults(); drawDocs(); });
+async function searchDocs(q) {
+  if (!q) { clearResults(); drawDocs(); return; }
+  $("searchInfo").hidden = false; $("searchInfo").innerHTML = `<span class="spin"></span>Hledám v kartách dokumentů…`;
+  try {
+    RESULTS = await api("/api/documents/search?q=" + encodeURIComponent(q));
+    $("searchInfo").innerHTML = `${RESULTS.length} ${plural(RESULTS.length, "dokument", "dokumenty", "dokumentů")} k „${esc(q)}“, seřazeno podle relevance · <a href="#" id="clearSearch">zobrazit všechny</a>`;
+  } catch (e) { RESULTS = null; $("searchInfo").textContent = "Hledání selhalo: " + e.message; }
+  drawDocs();
+}
+$("searchForm").addEventListener("submit", e => { e.preventDefault(); searchDocs($("filter").value.trim()); });
+$("searchInfo").addEventListener("click", e => {
+  if (e.target.id !== "clearSearch") return;
+  e.preventDefault(); $("filter").value = ""; clearResults(); drawDocs();
+});
 $("docs").addEventListener("click", async e => {
+  const kw = e.target.closest?.("[data-kw]")?.dataset.kw;
+  const go = e.target.closest?.("[data-goto]")?.dataset.goto;
+  if (go) { e.preventDefault(); $("filter").value = go; clearResults(); drawDocs(); return; }
+  if (kw) { $("filter").value = kw; searchDocs(kw); return; }
+  const card = e.target.closest?.("[data-card]")?.dataset.card;
+  if (card) { OPEN = OPEN === card ? null : card; drawDocs(); return; }
+  const saveName = e.target.closest?.("[data-save]")?.dataset.save;
+  if (saveName) {
+    const form = e.target.closest("tr").querySelector(".meta-form"), body = {};
+    form.querySelectorAll("[data-k]").forEach(el => body[el.dataset.k] = el.value);
+    const st = $("metaSaveStatus"); st.textContent = "Ukládám a propisuji do indexu…";
+    try {
+      await api("/api/documents/" + encodeURIComponent(saveName) + "/meta",
+        { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      await loadDocs(); if (RESULTS) await searchDocs($("filter").value.trim());
+    } catch (err) { st.textContent = "Chyba: " + err.message; }
+    return;
+  }
   const name = e.target.closest?.("[data-del]")?.dataset.del;
   if (!name || !confirm(`Smazat „${name}“ z indexu i úložiště? Nejde to vrátit.`)) return;
   await api("/api/documents/" + encodeURIComponent(name), { method: "DELETE" }).catch(err => alert(err.message));
   loadDocs();
+});
+
+// --- Doplnění karet dokumentů z úvodních stran (/api/documents/meta/refresh) ---
+$("metaRefresh").addEventListener("click", async () => {
+  $("metaRefresh").disabled = true;
+  $("metaStatus").innerHTML = `<span class="spin"></span>Čtu úvodní strany a zapisuji karty do indexu…`;
+  try {
+    const r = await api("/api/documents/meta/refresh?force=" + $("metaForce").checked, { method: "POST" });
+    const errs = r.filter(x => x.error);
+    $("metaStatus").textContent = `Hotovo: ${r.length - errs.length} ${plural(r.length - errs.length, "karta", "karty", "karet")}` +
+      (errs.length ? `, chyby: ${errs.map(x => x.file + " – " + x.error).join("; ")}` : ".");
+    loadDocs();
+  } catch (e) { $("metaStatus").textContent = "Chyba: " + e.message; }
+  $("metaRefresh").disabled = false;
 });
 
 // --- Synchronizace s Blob Storage (/api/sync) ---
@@ -275,6 +415,11 @@ $("syncRun").addEventListener("click", () => runSync(false));
 
 loadConfig();
 loadDocs();
+</script>
+<script>
+  // Graf vazeb je volitelný modul (app/graph.py) – odkaz se ukáže, jen když stránka /vazby existuje.
+  fetch("/vazby", { method: "HEAD" }).then(r => { if (r.status !== 404) document.getElementById("vazbyLink").hidden = false; })
+    .catch(() => {});
 </script>
 </body>
 </html>

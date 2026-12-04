@@ -8,7 +8,7 @@ Pracovní postup pro každou změnu: **změnit jednu věc → přeindexovat (jen
 
 ```
 dokument ─► extrakce ─► chunking ─► obohacení ─► embedding ─► index (AI Search)
-            docintel.py  chunkers.py  chunkers.enrich  azure_clients  rag.index_chunks
+            cu.py        chunkers.py  chunkers.enrich  azure_clients  rag.index_chunks
 
 otázka ─► přeformulování ─► vyhledávání ─► práh / parent ─► prompt ─► odpověď ─► evaluace
           rag.rewrite_query  rag.search      rag.build_messages   prompts/system.md   eval/run_eval.py
@@ -19,17 +19,33 @@ https://learn.microsoft.com/azure/architecture/ai-ml/guide/rag/rag-solution-desi
 
 ---
 
-## 1. Extrakce textu (`app/chunking.py`, `app/docintel.py`)
+## 1. Extrakce textu (`app/chunking.py`, `app/cu.py`, `app/docintel.py`)
 
 | Režim (`RAG_EXTRACTOR`) | Co dělá | Kdy |
 |---|---|---|
 | `basic` | pypdf (PDF), python-docx (DOCX vč. tabulek, nadpisy → `#`) | textové dokumenty, zdarma |
-| `auto` (výchozí) | `basic`; pokud PDF nemá textovou vrstvu (sken) → Document Intelligence | smíšený obsah |
-| `docintel` | vše přes Document Intelligence Layout → Markdown | skeny, složité tabulky, nadpisy v PDF |
+| `auto` (výchozí) | `basic`; sken (PDF bez textové vrstvy) a obrázky → Content Understanding (není-li nastavený, Document Intelligence) | smíšený obsah |
+| `cu` | PDF, DOCX a obrázky přes Content Understanding `prebuilt-layout` → Markdown | složité tabulky, nadpisy v PDF, skeny – **doporučeno** |
+| `docintel` | totéž přes Document Intelligence Layout (původní varianta, ponechaná pro srovnání) | – |
 
-Document Intelligence **zatím není v infrastruktuře**. Postup zapnutí je v hlavičce `app/docintel.py`:
-prostředek s private endpointem, role „Cognitive Services User“, env `AZURE_DOCINTEL_ENDPOINT`.
-Bez něj vše funguje jako dřív.
+**Proč CU místo DI** (porovnání na 13 dokumentech vč. směrnice LP, `eval/pdf_extrakce/Verdikt_DI_vs_CU.md`):
+DI rozbil matici RACI ve směrnici LP (role ve špatných sloupcích) a šipky ↑/↓ přepsal na „1 … v“; CU tabulky
+převedl správně a stojí polovinu (4,56 € vs. 9,12 € / 1 000 stran, DOCX ~0,01 €). Zpracování v EU
+(`processingLocation=dataZone`).
+
+Úpravy výstupu CU v `app/cu.py`:
+- strany se dělí podle `pages[].spans`, ne podle `<!-- PageBreak -->` (CU značku vynechá, když tabulka přetéká
+  přes stranu); tabulka přes dvě strany zůstane celá na straně, kde začíná → citace ukazují správnou stranu,
+- záhlaví, zápatí a čísla stran (`<!-- PageHeader: … -->`) pryč, obrázky `![text](figures/…)` → jen jejich
+  text (loga a ikony bez textu zmizí).
+
+Prostředek: Foundry (AIServices) `infra/modules/docai.bicep` – jeden endpoint pro CU i DI, private endpoint,
+jen Entra ID. Nasazení `./deploy-docai.ps1` (nastaví i env Container App `AZURE_CU_ENDPOINT` a
+`AZURE_DOCINTEL_ENDPOINT`). Identita aplikace má roli „Cognitive Services Content Understanding Reader“ (+ „User“
+pro DI). Bez endpointu aplikace funguje jako dřív (`basic`).
+
+📖 CU prebuilt analyzátory: https://learn.microsoft.com/azure/ai-services/content-understanding/concepts/prebuilt-analyzers
+📖 CU Markdown: https://learn.microsoft.com/azure/ai-services/content-understanding/document/markdown
 
 📖 Layout model: https://learn.microsoft.com/azure/ai-services/document-intelligence/prebuilt/layout
 📖 Markdown výstup: https://learn.microsoft.com/azure/ai-services/document-intelligence/concept/markdown-elements

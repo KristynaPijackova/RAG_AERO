@@ -7,13 +7,14 @@ strategie = nová funkce + jeden řádek v registru.
 
 | Strategie     | Řeže podle                        | Jednotka | Azure při dělení | Kdy použít |
 |---------------|-----------------------------------|----------|------------------|------------|
-| fixed         | délka + konec věty/odstavce        | znaky    | ne  | výchozí, rychlá, univerzální |
+| fixed         | délka + konec věty/odstavce        | znaky    | ne  | rychlá, univerzální |
 | tokens        | přesný počet tokenů                | tokeny   | ne  | když hlídáte limity modelu a cenu |
 | sentences     | celé věty (česká pravidla)         | znaky    | ne  | souvislý text, nechceme useknuté věty |
 | recursive     | odstavec → řádek → věta → slovo    | znaky    | ne  | smíšené dokumenty, „LangChain styl“ |
 | headings      | nadpisy (DOCX styly, Markdown #)   | znaky    | ne  | směrnice, manuály, předpisy |
 | semantic      | změna tématu (podobnost embeddingů)| znaky    | ano | dlouhý text bez nadpisů, témata se střídají |
 | parent_child  | malé úseky hledá, velké posílá LLM | znaky    | ne  | přesné vyhledání + dost kontextu pro odpověď |
+| structure_parent | články / sekce, model dostane článek | znaky | ne  | **výchozí** – směrnice, předpisy, řády |
 
 Navíc „obohacení“ (enrich) – co se k úseku přidá před embeddingem:
   none  = jen text úseku
@@ -36,6 +37,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from . import config as cfg
+from . import prompty
 from . import tokens
 from .chunking import (Chunk, Document, _normalize, _split_fixed, chunk_by_headings, chunk_fixed)
 
@@ -607,13 +609,53 @@ def chunk_structure_parent(doc: Document, size: int | None = None, overlap: int 
     size = size or min(cfg.CHUNK_CHARS, 600)
     overlap = cfg.STRUCTURE_OVERLAP // 2 if overlap is None else overlap   # malý překryv mezi úseky článku
     chunks: list[Chunk] = []
-    for si, sec in enumerate(parse_structure(doc)):
-        parent = _with_heading(sec.heading, sec.body)[:cfg.PARENT_MAX_CHARS]
+    pi = 0
+    for sec in parse_structure(doc):
+        windows = _parent_windows(sec, cfg.PARENT_MAX_CHARS)
+        body = sec.body if len(windows) > 1 else ""
+        base, after = pi, 0
+        pi += len(windows)
         for text, page in _section_pieces(sec, max(size - len(sec.heading) - 1, size // 2), overlap):
             if len(text) >= cfg.MIN_CHUNK_CHARS:
+                wi = _window_of(windows, body, text, after)
+                if wi is not None and body:
+                    after = max(after, body.find(text[:80], after))   # úseky jdou popořadě
+                meta = {"parent": windows[wi][1], "parent_index": base + wi} if wi is not None else {}
                 chunks.append(Chunk(doc.source, page, len(chunks), _with_heading(sec.heading, text), heading=sec.heading,
-                                    meta={"parent": parent, "parent_index": si}))
+                                    meta=meta))
     return chunks
+
+
+def _parent_windows(sec: _Section, limit: int) -> list[tuple[tuple[int, int], str]]:
+    """Rodič(e) sekce: celá sekce, když se vejde do `limit` znaků; jinak po sobě jdoucí okna po celých blocích.
+    Bez toho by úsek z konce dlouhé sekce (nebo dokumentu bez článků = jedna sekce) dostal jako rodiče
+    jen začátek sekce, ve kterém vůbec není. Vrací [((od, do) v sec.body, text rodiče s nadpisem)]."""
+    body = sec.body
+    room = max(limit - len(sec.heading) - 1, limit // 2)
+    if len(body) <= room:
+        return [((0, len(body)), _with_heading(sec.heading, body))]
+    windows: list[tuple[tuple[int, int], str]] = []
+    start = pos = 0
+    for b in sec.blocks:
+        end = pos + len(b.text)
+        if end - start > room and pos > start:     # blok se už nevejde → uzavřít okno před ním
+            windows.append(((start, pos), body[start:pos].rstrip()))
+            start = pos
+        pos = end + 2                                # "\n\n" mezi bloky
+    windows.append(((start, len(body)), body[start:]))
+    # Blok delší než okno (velká tabulka) → ořez; nadpis sekce u každého okna
+    return [(span, _with_heading(sec.heading, text[:room])) for span, text in windows]
+
+
+def _window_of(windows: list[tuple[tuple[int, int], str]], body: str, piece: str, after: int = 0) -> int | None:
+    """Index okna, ve kterém úsek začíná (hledá se začátek úseku v těle sekce od pozice `after`).
+    Nenalezeno → None (model pak dostane samotný úsek)."""
+    if len(windows) == 1:
+        return 0
+    at = body.find(piece[:80], after)
+    if at < 0:
+        return None
+    return next((i for i, ((a, b), _) in enumerate(windows) if a <= at < b), len(windows) - 1)
 
 
 def chunk_hierarchical(doc: Document, size: int | None = None, overlap: int | None = None) -> list[Chunk]:
@@ -693,7 +735,7 @@ def chunk_propositions(doc: Document, size: int | None = None, overlap: int | No
     for sec in sections:
         props: list[str] = []
         try:
-            raw = az.chat([{"role": "system", "content": PROPOSITION_PROMPT},
+            raw = az.chat([{"role": "system", "content": prompty.get("proposition")},
                            {"role": "user", "content": sec.text}], max_completion_tokens=3000)
             m = re.search(r"\[.*\]", raw, re.DOTALL)
             props = [str(p).strip() for p in json.loads(m.group(0))] if m else []
@@ -717,6 +759,8 @@ class Strategy:
     unit: str = "chars"                              # "chars" | "tokens"
     needs_azure: bool = False
     description: str = ""
+    default_size: Callable[[], int] | None = None      # výchozí délka/překryv, když se liší od RAG_CHUNK_CHARS/OVERLAP
+    default_overlap: Callable[[], int] | None = None
 
 
 STRATEGIES: dict[str, Strategy] = {s.name: s for s in [
@@ -730,13 +774,18 @@ STRATEGIES: dict[str, Strategy] = {s.name: s for s in [
     Strategy("semantic", "sémanticky (změna tématu)", chunk_semantic, needs_azure=True,
              description="Řez při změně tématu podle embeddingů vět (dražší)."),
     Strategy("parent_child", "small-to-big (rodič/dítě)", chunk_parent_child,
-             description="Hledá malé úseky, model dostane celou sekci."),
+             description="Hledá malé úseky, model dostane celou sekci.",
+             default_size=lambda: min(cfg.CHUNK_CHARS, 800),
+             default_overlap=lambda: min(cfg.CHUNK_OVERLAP, min(cfg.CHUNK_CHARS, 800) // 4)),
     Strategy("structure", "podle článků a číslování", chunk_structure,
-             description="Článek/sekce podle číslování (Čl., §, 1.1), kroky a tabulky se nedělí. I pro PDF."),
+             description="Článek/sekce podle číslování (Čl., §, 1.1), kroky a tabulky se nedělí. I pro PDF.",
+             default_overlap=lambda: cfg.STRUCTURE_OVERLAP),
     Strategy("structure_parent", "články: malé úseky + celý článek", chunk_structure_parent,
-             description="Hledá malé úseky článku, model dostane celý článek s výjimkami."),
+             description="Hledá malé úseky článku, model dostane celý článek s výjimkami.",
+             default_size=lambda: min(cfg.CHUNK_CHARS, 600), default_overlap=lambda: cfg.STRUCTURE_OVERLAP // 2),
     Strategy("hierarchical", "hierarchicky (článek + detail)", chunk_hierarchical,
-             description="Indexuje celé články i malé úseky – přehled i detail."),
+             description="Indexuje celé články i malé úseky – přehled i detail.",
+             default_size=lambda: min(cfg.CHUNK_CHARS, 600), default_overlap=lambda: cfg.STRUCTURE_OVERLAP // 2),
     Strategy("propositions", "tvrzení od LLM", chunk_propositions, needs_azure=True,
              description="Model rozepíše článek na samostatná pravidla (nejdražší indexace)."),
 ]}
@@ -747,7 +796,9 @@ assert tuple(STRATEGIES) == cfg.CHUNK_STRATEGIES, "config.CHUNK_STRATEGIES musí
 def describe() -> list[dict]:
     """Popis strategií pro frontend a nápovědu skriptů."""
     return [{"name": s.name, "label": s.label, "unit": s.unit, "needs_azure": s.needs_azure,
-             "description": s.description} for s in STRATEGIES.values()]
+             "description": s.description,
+             "default_size": s.default_size() if s.default_size else None,
+             "default_overlap": s.default_overlap() if s.default_overlap else None} for s in STRATEGIES.values()]
 
 
 # =============================================================================
@@ -774,8 +825,19 @@ def enrich(doc: Document, chunks: list[Chunk], mode: str | None = None) -> list[
         raise ValueError(f"Neznámý režim obohacení: {mode} (povolené: {', '.join(cfg.ENRICH_MODES)})")
     if mode == "none":
         return chunks
+    code = (doc.meta or {}).get("code")                 # číslo předpisu z titulní strany (app/doc_meta.py)
+    title = f"{doc.title} ({code})" if code and code not in doc.title else doc.title
+    glossary = ((doc.meta or {}).get("abbreviations") or {}) if cfg.ABBR_CONTEXT else {}
+    from .doc_meta import abbreviations_in
     for c in chunks:
-        c.meta["context"] = " › ".join(p for p in [doc.title, c.heading] if p)
+        if c.meta.get("card"):                           # karta dokumentu má kontext už z doc_meta
+            continue
+        c.meta["context"] = " › ".join(p for p in [title, c.heading] if p)
+        # Zkratky z oddílu „Zkratky“ dokumentu, které úsek používá → jejich význam do kontextu, aby úsek
+        # s „SeMS“ našel i dotaz „Security Management System“ (a naopak). Nejvýš 8 na úsek.
+        used = list(abbreviations_in(c.text, glossary).items())[:8]
+        if used:
+            c.meta["context"] += " | Zkratky: " + "; ".join(f"{a} = {m}" for a, m in used)
     if mode == "llm":
         if len(chunks) > cfg.ENRICH_MAX_CHUNKS:
             log.warning("%s: %d úseků > RAG_ENRICH_MAX_CHUNKS=%d, obohacuji jen názvem", doc.source, len(chunks),
@@ -784,8 +846,10 @@ def enrich(doc: Document, chunks: list[Chunk], mode: str | None = None) -> list[
         from . import azure_clients as az
         head = "\n".join(t for _, t in doc.pages)[:3000]
         for c in chunks:
+            if c.meta.get("card"):
+                continue
             try:
-                extra = az.chat([{"role": "system", "content": ENRICH_PROMPT},
+                extra = az.chat([{"role": "system", "content": prompty.get("enrich")},
                                  {"role": "user", "content": f"ZAČÁTEK DOKUMENTU „{doc.title}“:\n{head}\n\nÚSEK:\n{c.text}"}],
                                 max_completion_tokens=1000).strip()
                 c.meta["context"] = f"{c.meta['context']}. {extra}" if extra else c.meta["context"]

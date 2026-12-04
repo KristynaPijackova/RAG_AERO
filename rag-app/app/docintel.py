@@ -7,13 +7,12 @@ Co přináší oproti pypdf / python-docx:
   - tabulky jako tabulky (v API 2024-11-30 jako HTML tabulky v Markdownu), ne rozsypaný text,
   - čísla stran (`<!-- PageBreak -->`) → citace se správnou stranou.
 
-ZAPNUTÍ (služba zatím NENÍ v infrastruktuře):
-  1. Vytvořit prostředek Document Intelligence (kind FormRecognizer) ve Sweden Central,
-     `publicNetworkAccess: Disabled`, `disableLocalAuth: true`, private endpoint (groupId `account`)
-     do snet-pe + DNS zóna `privatelink.cognitiveservices.azure.com` (už existuje).
-  2. Identitě aplikace (a skupině vývojářů pro skripty z notebooku) dát roli „Cognitive Services User“.
-  3. Env: AZURE_DOCINTEL_ENDPOINT=https://<název>.cognitiveservices.azure.com, RAG_EXTRACTOR=auto|docintel.
-  Bez endpointu se modul nepoužije a aplikace funguje jako dřív.
+PŮVODNÍ VARIANTA – aplikace teď doporučuje Content Understanding (app/cu.py, RAG_EXTRACTOR=cu): v porovnání
+(eval/pdf_extrakce/Verdikt_DI_vs_CU.md) CU lépe převádí tabulky a stojí polovinu. Tento modul zůstává pro srovnání
+(RAG_EXTRACTOR=docintel) a jako záloha pro skeny, když CU není nastavený.
+
+Prostředek: tentýž Foundry (AIServices) jako CU – infra/modules/docai.bicep, nasazení ./deploy-docai.ps1.
+Role „Cognitive Services User“, env AZURE_DOCINTEL_ENDPOINT=https://<název>.cognitiveservices.azure.com.
 
 Volání: POST …/documentModels/prebuilt-layout:analyze → 202 + hlavička Operation-Location →
 dotazovat GET, dokud status není „succeeded“. Autentizace Entra ID (stejný token jako Azure OpenAI).

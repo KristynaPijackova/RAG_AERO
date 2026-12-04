@@ -7,6 +7,8 @@ Přehled všech parametrů a jejich vlivu: docs/TECHNICKY_PRUVODCE.md.
 """
 from __future__ import annotations
 
+import json
+import logging
 import os
 from pathlib import Path
 
@@ -31,10 +33,13 @@ def _bool(name: str, default: bool) -> bool:
 
 # --- Extrakce textu --------------------------------------------------------------
 # basic    = pypdf / python-docx (zdarma, rychlé, skeny neumí)
-# docintel = Azure Document Intelligence Layout → Markdown (OCR, tabulky, nadpisy z PDF)
-# auto     = basic, a Document Intelligence jen když basic nenajde žádný text (sken)
+# cu       = Azure Content Understanding prebuilt-layout → Markdown (OCR, tabulky, nadpisy z PDF; 4,56 € / 1 000
+#            stran, DOCX ~0,01 €; tabulky lépe než DI – eval/pdf_extrakce/Verdikt_DI_vs_CU.md). Viz app/cu.py.
+# docintel = Azure Document Intelligence Layout → Markdown (původní varianta, 9,12 € / 1 000 stran)
+# auto     = basic; skeny a obrázky přes CU (když není nastavený, přes Document Intelligence)
+# 📖 https://learn.microsoft.com/azure/ai-services/content-understanding/concepts/prebuilt-analyzers
 # 📖 https://learn.microsoft.com/azure/ai-services/document-intelligence/prebuilt/layout
-EXTRACTORS = ("basic", "docintel", "auto")
+EXTRACTORS = ("basic", "cu", "docintel", "auto")
 EXTRACTOR = os.getenv("RAG_EXTRACTOR", "auto")
 
 # --- Chunking --------------------------------------------------------------------
@@ -42,7 +47,10 @@ EXTRACTOR = os.getenv("RAG_EXTRACTOR", "auto")
 # 📖 https://learn.microsoft.com/azure/architecture/ai-ml/guide/rag/rag-chunking-phase
 CHUNK_STRATEGIES = ("fixed", "tokens", "sentences", "recursive", "headings", "semantic", "parent_child",
                     "structure", "structure_parent", "hierarchical", "propositions")
-CHUNK_STRATEGY = os.getenv("RAG_CHUNK_STRATEGY", "fixed")
+# Výchozí structure_parent: malé úseky po článcích pro hledání, model dostane celý článek. Benchmark
+# (eval/chunk_benchmark.py): stejná nebo vyšší úplnost odpovědí než fixed-2000 při ~1/3 tokenů kontextu.
+# Dokument bez číslovaných článků se dělí po odstavcích (rodič = okno ≤ PARENT_MAX_CHARS kolem úseku).
+CHUNK_STRATEGY = os.getenv("RAG_CHUNK_STRATEGY", "structure_parent")
 CHUNK_CHARS = _int("RAG_CHUNK_CHARS", 2000)        # ~500 tokenů
 CHUNK_OVERLAP = _int("RAG_CHUNK_OVERLAP", 300)
 MIN_CHUNK_CHARS = 30                                # kratší úseky (prázdné stránky) se zahodí
@@ -71,6 +79,29 @@ PROPOSITION_MAX_SECTIONS = _int("RAG_PROPOSITION_MAX_SECTIONS", 200)
 ENRICH_MODES = ("none", "title", "llm")
 ENRICH = os.getenv("RAG_ENRICH", "title")
 ENRICH_MAX_CHUNKS = _int("RAG_ENRICH_MAX_CHUNKS", 300)
+
+# --- Metadata z úvodní strany (karta dokumentu, app/doc_meta.py) ------------------
+# none  – nic | rules – regulární výrazy („Číslo směrnice:“, „Garant:“, „Účinnost“, „Účel“…), zdarma
+# llm   – chat model vyplní kartu (číslo, název, o čem dokument je, rozsah, garant, účinnost, klíčová slova);
+#         1 volání na dokument, výsledek se ukládá do _rag-meta/ v úložišti a při přeindexování se znovu nepočítá
+DOC_META_MODES = ("none", "rules", "llm")
+DOC_META = os.getenv("RAG_DOC_META", "llm")
+DOC_META_CHARS = _int("RAG_DOC_META_CHARS", 6000)   # kolik znaků od začátku dokumentu se čte (titulní strana + úvod)
+# Karta dokumentu jako samostatný úsek v indexu (najde se na „která směrnice řeší…“, hledání na /dokumenty)
+DOC_CARD = _bool("RAG_DOC_CARD", True)
+# Zkratky (součást karty): oddíl „Zkratky / Pojmy a zkratky“ se hledá v prvních ABBR_CHARS znacích dokumentu,
+# definice „plný název (ZKR)“ v celém textu. Slovník všech dokumentů pak:
+#   ABBR_EXPAND  – k dotazu připíše význam zkratek, které v něm jsou („SeMS“ → „SeMS (Security Management System)“),
+#                  takže fulltext najde i úseky s plným zněním a naopak (bez volání modelu)
+#   ABBR_CONTEXT – k úsekům se zkratkou přidá při indexaci její význam do kontextu (embedding + fulltext)
+#   ABBR_PROMPT  – model dostane k úryvkům seznam v nich použitých zkratek s významem
+ABBR_CHARS = _int("RAG_ABBR_CHARS", 20000)
+# Režim llm: oddíl zkratek (od nadpisu po další nadpis) dostane model celý navíc k úvodní části – nejvýš tolik znaků
+ABBR_LLM_CHARS = _int("RAG_ABBR_LLM_CHARS", 12000)
+ABBR_EXPAND = _bool("RAG_ABBR_EXPAND", True)
+ABBR_CONTEXT = _bool("RAG_ABBR_CONTEXT", True)
+ABBR_PROMPT = _bool("RAG_ABBR_PROMPT", True)
+ABBR_TTL = _int("RAG_ABBR_TTL", 300)                # jak dlouho (s) se drží slovník zkratek z karet v paměti
 
 # --- Vyhledávání -----------------------------------------------------------------
 # WORKSHOP: způsob vyhledávání a počet úryvků, které dostane model.
@@ -101,7 +132,7 @@ MULTI_QUERY_COUNT = _int("RAG_MULTI_QUERY_COUNT", 3)
 RRF_K = _int("RAG_RRF_K", 60)                       # konstanta RRF (jako v AI Search)
 # Sledování odkazů: když nalezený úsek odkazuje na jinou část téže směrnice („podle § 6“, „viz článek 8“),
 # dohledá se a přidá do kontextu. Funguje se strategiemi structure* (úseky začínají nadpisem).
-EXPAND_REFS = _bool("RAG_EXPAND_REFS", False)
+EXPAND_REFS = _bool("RAG_EXPAND_REFS", True)    # bez odkazů strukturní strategie ztrácí na výjimkách
 EXPAND_MAX_REFS = _int("RAG_EXPAND_MAX_REFS", 2)
 # Sousední úseky: ke každému z prvních NEIGHBORS_TOP nalezených úseků přidat N předchozích a N následujících
 # úseků téhož dokumentu (text uříznutý na hranici úseku). 0 = vypnuto.
@@ -115,6 +146,61 @@ LLM_RERANK = _bool("RAG_LLM_RERANK", False)
 LLM_RERANK_CANDIDATES = _int("RAG_LLM_RERANK_CANDIDATES", 15)
 LLM_RERANK_MIN = _int("RAG_LLM_RERANK_MIN", 1)
 LLM_RERANK_CHARS = _int("RAG_LLM_RERANK_CHARS", 900)
+# Průchod celým dokumentem („Ptát se jen v tomto dokumentu“, app/rag.py: doc_scan):
+#   auto – když je hledání omezené na jeden dokument a jeho úseky se vejdou do rozpočtu, model projde VŠECHNY
+#          úseky (bez vyhledávání), vytáhne ty, které k otázce patří, a z nich se odpoví. Velký dokument se
+#          rozdělí na dávky (každá = 1 volání, běží paralelně); když by dávek bylo víc než DOC_SCAN_MAX_CALLS,
+#          použije se běžné vyhledávání.
+#   off  – vždy běžné vyhledávání s filtrem na dokument
+# Proč: vyhledávání vrátí top k – u otázek typu „vyjmenuj všechny lhůty v této směrnici“ něco vynechá.
+DOC_SCAN_MODES = ("auto", "off")
+DOC_SCAN = os.getenv("RAG_DOC_SCAN", "auto")
+DOC_SCAN_BATCH_TOKENS = _int("RAG_DOC_SCAN_BATCH_TOKENS", 100_000)   # vstup jednoho extrakčního volání (gpt-5.1: 272k)
+DOC_SCAN_MAX_CALLS = _int("RAG_DOC_SCAN_MAX_CALLS", 4)                # víc dávek → běžné vyhledávání
+DOC_SCAN_MIN_SCORE = _int("RAG_DOC_SCAN_MIN_SCORE", 2)                # 3 = přímá odpověď, 2 = část/podmínka, 1 = téma
+DOC_SCAN_ANSWER_TOKENS = _int("RAG_DOC_SCAN_ANSWER_TOKENS", 30_000)   # kolik vytažených úseků dostane odpovídající model
+DOC_SCAN_PARALLEL = _int("RAG_DOC_SCAN_PARALLEL", 4)
+# Dohledání okolí (app/rag.py: explore) – po vyhledání (a po LLM rerank):
+#   off – nic
+#   cut – úsek, který vypadá useknutý (končí dvojtečkou/čárkou/uprostřed věty, začíná malým písmenem), se doplní
+#         o další/předchozí úsek; pokračuje se, dokud je i soused useknutý (bez modelu, 1 dotaz do indexu na krok)
+#   llm – cut + model posoudí, jestli úryvky stačí. Když je úryvek useknutý → okolní úseky; když je dokument
+#         správný, ale úryvek o něčem podobném (parkoviště SEVER místo JIH) → dohledá se v tomtéž dokumentu
+#         (malý dokument se projde celý, jinak hledání s filtrem). Max EXPLORE_ROUNDS kol, 1 volání modelu na kolo.
+EXPLORE_MODES = ("off", "cut", "llm")
+EXPLORE = os.getenv("RAG_EXPLORE", "llm")
+EXPLORE_TOP = _int("RAG_EXPLORE_TOP", 3)                 # u kolika prvních úseků hledat useknutí
+EXPLORE_MAX_STEPS = _int("RAG_EXPLORE_MAX_STEPS", 2)     # kolik úseků daleko jít jedním směrem
+EXPLORE_MAX_EXTRA = _int("RAG_EXPLORE_MAX_EXTRA", 8)     # nejvýš přidaných úseků celkem
+EXPLORE_ROUNDS = _int("RAG_EXPLORE_ROUNDS", 2)           # kol posouzení modelem (llm)
+EXPLORE_MAX_DOCS = _int("RAG_EXPLORE_MAX_DOCS", 2)       # v kolika dokumentech dohledávat „jinde v dokumentu“
+EXPLORE_SCAN_CALLS = _int("RAG_EXPLORE_SCAN_CALLS", 1)   # dokument projít celý, vejde-li se do N volání (0 = jen hledat)
+# Hloubka hledání – předvolba pro chat (přepínač ⚡ Rychlé / 🔬 Důkladné vedle pole pro otázku):
+#   fast     – bez smyček a bez volání modelu navíc: běžné vyhledávání, jen useknutý úsek se levně doplní
+#              o pokračování (RAG_FAST_EXPLORE, výchozí cut); jeden dokument se neprochází celý
+#   thorough – dohledání okolí s posouzením modelem (RAG_EXPLORE) a průchod celým dokumentem (RAG_DOC_SCAN)
+# Výslovně zadané explore / doc_scan (API, Pokročilé nastavení, CLI) mají před předvolbou přednost.
+DEPTH_MODES = ("fast", "thorough")
+DEPTH = os.getenv("RAG_DEPTH", "thorough")
+FAST_EXPLORE = os.getenv("RAG_FAST_EXPLORE", "cut")
+if DEPTH not in DEPTH_MODES:
+    raise ValueError(f"RAG_DEPTH musí být jedno z {DEPTH_MODES}, ne {DEPTH!r}")
+
+
+def depth_preset(depth: str | None) -> dict:
+    """{"explore", "doc_scan"} pro danou hloubku hledání."""
+    depth = depth or DEPTH
+    if depth not in DEPTH_MODES:
+        raise ValueError(f"Neznámá hloubka hledání: {depth} (povolené: {', '.join(DEPTH_MODES)})")
+    if depth == "fast":
+        return {"explore": FAST_EXPLORE if FAST_EXPLORE in ("off", "cut") else "cut", "doc_scan": "off"}
+    return {"explore": EXPLORE, "doc_scan": DOC_SCAN}
+
+
+if EXPLORE not in EXPLORE_MODES:
+    raise ValueError(f"RAG_EXPLORE musí být jedno z {EXPLORE_MODES}, ne {EXPLORE!r}")
+if DOC_SCAN not in DOC_SCAN_MODES:
+    raise ValueError(f"RAG_DOC_SCAN musí být jedno z {DOC_SCAN_MODES}, ne {DOC_SCAN!r}")
 # Kontrola odpovědi po vygenerování: ověří, že tvrzení mají oporu v úryvcích a citace [n] sedí.
 #   off  – bez kontroly
 #   flag – odpověď zůstane, pod ní „✓ ověřeno“ nebo „⚠ N tvrzení bez opory“ (1 volání modelu navíc)
@@ -122,6 +208,15 @@ LLM_RERANK_CHARS = _int("RAG_LLM_RERANK_CHARS", 900)
 # 📖 https://learn.microsoft.com/azure/ai-foundry/concepts/evaluation-evaluators/rag-evaluators#groundedness
 ANSWER_CHECK_MODES = ("off", "flag", "fix")
 ANSWER_CHECK = os.getenv("RAG_ANSWER_CHECK", "off")
+# Nahrazené a zatím neúčinné předpisy (app/validity.py – z karet dokumentů: „nahrazuje“, řada revizí, účinnost od)
+#   warn – úryvky zůstanou, model i uživatel uvidí „⚠ NAHRAZENO předpisem …“ (výchozí)
+#   hide – nahrazené předpisy se nevyhledávají (kromě „Ptát se jen v tomto dokumentu“); zatím neúčinné se označí
+#   off  – bez kontroly platnosti
+SUPERSEDED_MODES = ("warn", "hide", "off")
+SUPERSEDED = os.getenv("RAG_SUPERSEDED", "warn")
+if SUPERSEDED not in SUPERSEDED_MODES:
+    raise ValueError(f"RAG_SUPERSEDED musí být jedno z {SUPERSEDED_MODES}, ne {SUPERSEDED!r}")
+VALIDITY_TTL = _int("RAG_VALIDITY_TTL", 300)       # jak dlouho (s) držet spočítanou platnost v paměti
 # Historie konverzací (app/history.py): Cosmos DB, když je nastavený endpoint, jinak jen v paměti aplikace
 COSMOS_ENDPOINT = os.getenv("AZURE_COSMOS_ENDPOINT", "").strip()
 COSMOS_DATABASE = os.getenv("AZURE_COSMOS_DATABASE", "rag")
@@ -141,15 +236,46 @@ USE_PARENT = _bool("RAG_USE_PARENT", True)
 
 # --- Generování odpovědi ---------------------------------------------------------
 HISTORY_MESSAGES = _int("RAG_HISTORY_MESSAGES", 6)  # kolik předchozích zpráv konverzace posíláme
+# Návrhy navazujících otázek pod odpovědí (rag.suggest_followups): malý model (AZURE_OPENAI_REWRITE_DEPLOYMENT,
+# jinak hodnoticí) navrhne z otázky a nalezených úryvků otázky, na které úryvky odpovídají. Běží souběžně
+# s generováním odpovědi, takže ji skoro nezdrží. 0 = vypnuto. Evaluace je nevolá.
+FOLLOWUPS = _int("RAG_FOLLOWUPS", 3)
+FOLLOWUPS_CHARS = _int("RAG_FOLLOWUPS_CHARS", 700)      # kolik znaků z každého úryvku (nejvýš 8 úryvků) model dostane
+FOLLOWUPS_TIMEOUT = _float("RAG_FOLLOWUPS_TIMEOUT", 20.0)  # déle se po dokončení odpovědi nečeká
 MAX_COMPLETION_TOKENS = _int("RAG_MAX_COMPLETION_TOKENS", 4000)
 PROMPT_FILE = Path(os.getenv("RAG_PROMPT_FILE", str(Path(__file__).parent / "prompts" / "system.md")))
 
 
 def system_prompt() -> str:
-    """Systémový prompt se čte při každém dotazu, takže změna souboru platí hned."""
-    # WORKSHOP: prompt se ladí v app/prompts/system.md (tón, jazyk, „nevím“ místo vymýšlení)
+    """Systémový prompt se čte při každém dotazu: prompt uložený adminem v aplikaci (stránka /prompty,
+    app/prompty.py; v chatu i osobní test uživatele), jinak soubor PROMPT_FILE. Změna platí hned."""
+    # WORKSHOP: prompt se ladí v aplikaci (Nastavení) nebo v app/prompts/system.md (tón, jazyk, „nevím“ místo vymýšlení)
     # 📖 https://learn.microsoft.com/azure/architecture/ai-ml/guide/rag/rag-prompt-engineering
-    return PROMPT_FILE.read_text(encoding="utf-8").strip()
+    from . import prompty                  # až tady – prompty importuje config
+    return prompty.get("system")
+
+
+# Ceník pro odhad nákladů ve statistikách (stránka /statistiky): USD za 1 milion tokenů [vstup, výstup] podle názvu
+# nasazení. Klíč stačí jako začátek názvu (gpt-5.1 pokryje gpt-5.1-chat). Výchozí hodnoty jsou orientační ceníkové
+# ceny Azure OpenAI Global Standard – ověřte v https://azure.microsoft.com/pricing/details/cognitive-services/openai-service/
+# Pořadí platnosti: tyto výchozí hodnoty < proměnná RAG_PRICES (JSON, např. {"gpt-5.1": [1.25, 10]}) < ceník uložený
+# adminem na stránce /statistiky (Blob Storage, viz app/cenik.py – tam jsou i funkce price a cost_usd).
+DEFAULT_PRICES: dict[str, list[float]] = {
+    "gpt-5.1": [1.25, 10.0], "gpt-5-mini": [0.25, 2.0], "gpt-5-nano": [0.05, 0.4], "gpt-5": [1.25, 10.0],
+    "gpt-4.1-mini": [0.4, 1.6], "gpt-4.1-nano": [0.1, 0.4], "gpt-4.1": [2.0, 8.0],
+    "gpt-4o-mini": [0.15, 0.6], "gpt-4o": [2.5, 10.0],
+    "text-embedding-3-large": [0.13, 0.0], "text-embedding-3-small": [0.02, 0.0],
+}
+ENV_PRICES: dict[str, list[float]] = {}
+try:
+    ENV_PRICES = {str(k): [float(v[0]), float(v[1])] for k, v in json.loads(os.getenv("RAG_PRICES") or "{}").items()}
+except (ValueError, TypeError, AttributeError, IndexError, KeyError):
+    logging.getLogger("rag").warning("RAG_PRICES není platný JSON {model: [vstup, výstup]}, používám výchozí ceník")
+try:
+    USD_CZK = float(os.getenv("RAG_USD_CZK", "23"))  # kurz pro zobrazení ceny v Kč (orientačně); admin ho může přepsat
+except ValueError:
+    USD_CZK = 23.0
+SETTINGS_CONTAINER = os.getenv("RAG_SETTINGS_CONTAINER", "") or EVAL_CONTAINER   # nastavení z aplikace (ceník)
 
 
 def as_dict() -> dict:
@@ -161,6 +287,7 @@ def as_dict() -> dict:
         "chunk_tokens": CHUNK_TOKENS, "chunk_token_overlap": CHUNK_TOKEN_OVERLAP,
         "semantic_percentile": SEMANTIC_PERCENTILE, "parent_max_chars": PARENT_MAX_CHARS,
         "enrich": ENRICH, "enrich_modes": list(ENRICH_MODES),
+        "doc_meta": DOC_META, "doc_meta_modes": list(DOC_META_MODES), "doc_card": DOC_CARD,
         "search_mode": SEARCH_MODE, "search_modes": list(SEARCH_MODES),
         "top_k": TOP_K, "vector_k": VECTOR_K, "vector_weight": VECTOR_WEIGHT,
         "min_reranker_score": MIN_RERANKER_SCORE,
@@ -170,6 +297,13 @@ def as_dict() -> dict:
         "neighbors": NEIGHBORS, "neighbors_top": NEIGHBORS_TOP,
         "llm_rerank": LLM_RERANK, "llm_rerank_candidates": LLM_RERANK_CANDIDATES, "llm_rerank_min": LLM_RERANK_MIN,
         "answer_check": ANSWER_CHECK, "answer_check_modes": list(ANSWER_CHECK_MODES),
+        "superseded": SUPERSEDED, "superseded_modes": list(SUPERSEDED_MODES),
+        "doc_scan": DOC_SCAN, "doc_scan_batch_tokens": DOC_SCAN_BATCH_TOKENS,
+        "doc_scan_max_calls": DOC_SCAN_MAX_CALLS, "doc_scan_min_score": DOC_SCAN_MIN_SCORE,
+        "depth": DEPTH, "depth_modes": list(DEPTH_MODES),
+        "explore": EXPLORE, "explore_modes": list(EXPLORE_MODES), "explore_rounds": EXPLORE_ROUNDS,
+        "explore_max_extra": EXPLORE_MAX_EXTRA,
+        "followups": FOLLOWUPS,
         "history_messages": HISTORY_MESSAGES, "history_backend": "cosmos" if COSMOS_ENDPOINT else "memory",
         "prompt_file": str(PROMPT_FILE),
     }
