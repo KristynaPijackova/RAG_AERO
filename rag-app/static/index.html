@@ -436,6 +436,8 @@
           <div class="field" title="Navazující otázky. Automaticky = malý model pozná, jestli otázka navazuje na předchozí (A na ploše? / ten předpis…), a jen pak ji doplní; u navazující otázky se přidají i úryvky z předpisu předchozí odpovědi. Bez modelu = předchozí otázka se přidá jen u krátkých / odkazujících otázek. Vždy přepsat = model doplní kontext pokaždé. Víc variant = několik formulací sloučených přes RRF.">
             <label for="rewrite">Přeformulovat dotaz</label>
             <select id="rewrite"><option value="auto">automaticky (doporučeno)</option><option value="off">bez modelu</option><option value="llm">vždy přepsat (LLM)</option><option value="multi">víc variant + RRF</option></select></div>
+          <label class="check" title="U každé otázky (první i navazující) malý model opraví překlepy, rozepíše zkratky a doplní úřední výrazy a synonyma. Klíčová slova jdou jen do fulltextu; vektor a semantic reranker dál čtou celou otázku. Jedno volání modelu navíc. Neplatí pro „víc variant + RRF“. Prompt jde upravit na stránce Prompty.">
+            <input type="checkbox" id="optimize"> Upravit dotaz na klíčová slova</label>
           <div class="field" title="Váha vektorové části v hybridu: 1 = rovnocenné s fulltextem, 2 = vektor dvakrát důležitější">
             <label for="vweight">Váha vektoru</label><input type="number" id="vweight" min="0.1" max="10" step="0.1"></div>
           <div class="field" title="Úryvky se skóre semantic rerankeru (0–4) pod prahem model nedostane. 0 = vypnuto. Jen u hybrid + semantic.">
@@ -723,7 +725,7 @@ document.querySelectorAll("dialog.dlg").forEach(d => d.addEventListener("click",
 
 // --- Nastavení (výchozí hodnoty z /api/config, volby uživatele v localStorage) ---
 const SETTINGS = ["mode", "topk", "docType", "stream", "debug", "strategy", "size", "overlap",
-                  "rewrite", "vweight", "minscore", "enrich", "expandRefs", "neighbors", "llmRerank", "answerCheck", "docScanMode", "explore", "depth", "followups"];
+                  "rewrite", "optimize", "vweight", "minscore", "enrich", "expandRefs", "neighbors", "llmRerank", "answerCheck", "docScanMode", "explore", "depth", "followups"];
 let STRATEGIES = [], CFG = {};
 
 // Popisek a jednotka podle strategie (u "tokens" je délka v tokenech)
@@ -767,6 +769,7 @@ async function loadConfig() {
     if (!saved.mode) $("mode").value = c.search_mode;
     if (!saved.topk) $("topk").value = c.top_k;
     if (!saved.rewrite || (saved._v || 1) < 2) $("rewrite").value = c.query_rewrite;
+    if (!("optimize" in saved)) $("optimize").checked = !!c.query_optimize;
     if (!saved.vweight) $("vweight").value = c.vector_weight;
     if (!saved.minscore) $("minscore").value = c.min_reranker_score;
     if (!saved.enrich) $("enrich").value = c.enrich;
@@ -897,7 +900,7 @@ function promptTests() {
   try { const t = JSON.parse(localStorage.getItem("rag-prompt-tests") || "{}"); return Object.keys(t || {}).length ? t : null; }
   catch { return null; }
 }
-const PROMPT_NAMES = { system: "odpověď", rewrite: "přeformulování", multi: "varianty dotazu", followup_detect: "navazující otázka",
+const PROMPT_NAMES = { system: "odpověď", rewrite: "přeformulování", multi: "varianty dotazu", followup_detect: "navazující otázka", optimize: "klíčová slova",
   rerank: "LLM rerank", explore: "dohledání okolí", doc_scan: "celý dokument", check: "kontrola", fix: "oprava", followups: "návrhy otázek" };
 function showPromptTests() {
   const t = promptTests();
@@ -912,7 +915,7 @@ showPromptTests();
 function chatBody(question, extra) {
   return JSON.stringify({ question, history, mode: $("mode").value, top_k: +$("topk").value || null,
                           doc_type: $("docType").value || null, debug: $("debug").checked,
-                          rewrite: $("rewrite").value || null,
+                          rewrite: $("rewrite").value || null, optimize: $("optimize").checked,
                           vector_weight: +$("vweight").value > 0 ? +$("vweight").value : null,
                           min_reranker_score: $("minscore").value === "" ? null : +$("minscore").value,
                           expand_refs: $("expandRefs").checked, source: scope,
@@ -945,6 +948,8 @@ function exploreHtml(x) {
   return `<div class="qinfo"><b>🧭 Dohledáno okolí${x.added ? ` (+${x.added} úseků)` : ""}</b> · ${parts.join(" · ")}</div>`;
 }
 function queryHtml(q) {
+  if (q && q.keywords) return queryHtml({ ...q, keywords: null }) +
+    `<div class="qinfo"><b>🔑 Fulltext hledal klíčová slova</b> · „${esc(q.keywords)}“</div>`;
   if (q && q.explore) return queryHtml({ ...q, explore: null }) + exploreHtml(q.explore);
   if (q && q.doc_scan) return docScanHtml(q.doc_scan) + queryHtml({ ...q, doc_scan: null });
   if (!q || !q.method || q.method === "-") return "";

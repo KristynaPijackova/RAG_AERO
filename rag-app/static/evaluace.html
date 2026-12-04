@@ -156,6 +156,7 @@
       <div class="field"><label for="rNeighbors">Sousední úseky</label><select id="rNeighbors"><option value="0">ne</option><option value="1">±1</option><option value="2">±2</option></select></div>
       <div class="field"><label for="rCheck">Kontrola odpovědi</label><select id="rCheck"><option value="off">ne</option><option value="flag">označit</option><option value="fix">opravit</option></select></div>
       <div class="field"><label for="rRewrite">Přeformulovat dotaz</label><select id="rRewrite"><option value="auto">automaticky</option><option value="off">bez modelu</option><option value="llm">vždy přepsat</option><option value="multi">víc variant</option></select></div>
+      <label class="check" title="Dotaz upravit na klíčová slova pro fulltext (u každé otázky)"><input type="checkbox" id="rOptimize"> Klíčová slova</label>
     </div>
     <div class="row">
       <label class="check"><input type="checkbox" id="rRefs"> Dohledat odkazované články</label>
@@ -341,6 +342,7 @@ async function loadConfig() {
     $("rNeighbors").value = s.neighbors || String(CFG.neighbors || 0); $("rCheck").value = s.answerCheck || CFG.answer_check || "off";
     $("rRewrite").value = (s._v || 1) >= 2 && s.rewrite ? s.rewrite : CFG.query_rewrite; $("rRefs").checked = "expandRefs" in s ? s.expandRefs : !!CFG.expand_refs;
     $("rRerank").checked = "llmRerank" in s ? s.llmRerank : !!CFG.llm_rerank;
+    $("rOptimize").checked = "optimize" in s ? s.optimize : !!CFG.query_optimize;
   } catch {}
 }
 $("runBtn").addEventListener("click", async () => {
@@ -349,7 +351,7 @@ $("runBtn").addEventListener("click", async () => {
   try {
     const r = await api("/api/eval/runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
       set: $("rSet").value, label: $("rLabel").value.trim(), judge: $("rJudge").checked, limit: +$("rLimit").value || null,
-      mode: $("rMode").value, top_k: +$("rTopk").value || null, rewrite: $("rRewrite").value, expand_refs: $("rRefs").checked,
+      mode: $("rMode").value, top_k: +$("rTopk").value || null, rewrite: $("rRewrite").value, optimize: $("rOptimize").checked, expand_refs: $("rRefs").checked,
       neighbors: +$("rNeighbors").value || 0, llm_rerank: $("rRerank").checked, answer_check: $("rCheck").value }) });
     $("runStatus").textContent = r.runner.startsWith("job") ? "Běh spuštěn jako Container Apps Job." : "Běh spuštěn.";
     await loadRuns(); openRun(r.id);

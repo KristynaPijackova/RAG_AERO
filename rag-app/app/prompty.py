@@ -60,7 +60,8 @@ SECTIONS: list[dict] = [
      "note": "Pomoc autorům předpisů před vydáním. Změny v předpisu (stránka /zmeny) hledají vyznačené pasáže "
              "bez jazykového modelu, prompt tam není."},
     {"id": "otazka", "title": "3. Chat – porozumění otázce",
-     "note": "Než se začne hledat: pozná navazující otázku a přeformuluje ji na samostatný dotaz."},
+     "note": "Než se začne hledat: pozná navazující otázku a přeformuluje ji na samostatný dotaz; volitelně "
+             "upraví každý dotaz na klíčová slova pro fulltext."},
     {"id": "hledani", "title": "4. Chat – hledání a výběr úryvků",
      "note": "Co z nalezených úryvků model dostane: přeřazení, dohledání okolí, průchod celým dokumentem."},
     {"id": "odpoved", "title": "5. Chat – odpověď",
@@ -119,6 +120,16 @@ PROMPTS: list[dict] = [
              "Mění jen dotaz pro vyhledávání – model pak odpovídá na původní otázku. Jak byl dotaz přepsán, "
              "ukazuje chat pod odpovědí („hledáno jako …“).",
      "tips": "Můžete přidat, ať rozepisuje interní zkratky nebo zachovává kódy směrnic."},
+    {"key": "optimize", "section": "otazka", "src": ("app.rag", "OPTIMIZE_PROMPT"), "test": "chat",
+     "title": "Úprava dotazu na klíčová slova",
+     "where": "Chat → Nastavení → Pokročilé → „Upravit dotaz na klíčová slova“ (výchozí RAG_QUERY_OPTIMIZE). Běží "
+              "u každé otázky – první i navazující, nezávisle na tom, jestli na konverzaci navazuje. U navazující "
+              "dostane dotaz už doplněný z konverzace. Nepoužije se u „víc variant + RRF“.",
+     "what": "Opraví překlepy, doplní diakritiku, rozepíše zkratky a přidá úřední výrazy a synonyma, kterými se věc "
+             "v předpisech píše. Výsledek jde jen do fulltextového hledání; vektor a semantic reranker dál čtou celou "
+             "otázku a model odpovídá na původní otázku. Chat ho ukáže pod odpovědí („🔑 klíčová slova …“).",
+     "tips": "Doplňte slovník LP: hovorové → úřední výrazy (auto → vozidlo, propustka → identifikační průkaz), "
+             "názvy zón a terminálů. Výstup má být jeden řádek slov – žádné vysvětlování."},
     {"key": "multi", "section": "otazka", "src": ("app.rag", "MULTI_PROMPT"), "test": "chat", "json": True,
      "fmt": ("n",),
      "title": "Více formulací dotazu (RRF)",
