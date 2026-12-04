@@ -43,7 +43,7 @@ def main() -> int:
         for r in sp.test_connection():
             mark = "✓" if r["ok"] else "✕"
             ok &= r["ok"] or not r["enabled"]
-            print(f"{mark} {r['name']}: {r['site']}" + (f" ({r.get('site_title')}, knihovna {r.get('library')})" if r.get("library") else ""))
+            print(f"{mark} {r['name']}: {r['site']} → kontejner a index {r['container']}" + (f" ({r.get('site_title')}, knihovna {r.get('library')})" if r.get("library") else ""))
             if r.get("error"):
                 print(f"    {r['error']}")
             for f in r["folders"]:
@@ -56,7 +56,7 @@ def main() -> int:
     else:
         print(("PLÁN (nic se nemění)" if a.dry_run else "KOPÍROVÁNÍ") + f" – konfigurace: {rep['config_origin']}")
         for s in rep["sources"]:
-            print(f"\n[{s['name']}] {s['site']} → {s['target']}/  (souborů {s['files']}, beze změny {s['unchanged']})")
+            print(f"\n[{s['name']}] {s['site']} → kontejner a index {s['container']}  (souborů {s['files']}, beze změny {s['unchanged']})")
             for key, label in (("new", "nové"), ("updated", "změněné"), ("meta_only", "jen metadata"), ("deleted", "smazané")):
                 if s[key]:
                     print(f"  {label}: {len(s[key]) + s.get(key + '_more', 0)}  ({', '.join(s[key][:8])}{' …' if len(s[key]) > 8 else ''})")

@@ -124,6 +124,10 @@ VECTOR_WEIGHT = _float("RAG_VECTOR_WEIGHT", 1.0)
 # Minimální skóre semantic rerankeru (0–4). Slabší úryvky model nedostane. 0 = vypnuto.
 # 📖 https://learn.microsoft.com/azure/search/semantic-search-overview#how-results-are-scored
 MIN_RERANKER_SCORE = _float("RAG_MIN_RERANKER_SCORE", 0.0)
+# Odmítnutí otázek mimo téma: když nejlepší úsek nemá semantické skóre aspoň tohoto prahu, bot nevolá model
+# a odpoví, že na otázku nemůže odpovědět. Změřeno na indexu: nesouvisející otázky 1,4–1,8, související 2,4–3,0.
+# 0 = vypnuto.
+REFUSE_BELOW = _float("RAG_REFUSE_BELOW", 2.0)
 # Přeformulování dotazu: off | llm (samostatná otázka z konverzace) | multi (víc variant + RRF)
 # Navazující otázky v konverzaci (app/rag.py: interpret_question):
 #   auto  – malý model (AZURE_OPENAI_REWRITE_DEPLOYMENT, jinak hodnoticí) rozhodne, jestli otázka navazuje;
@@ -133,6 +137,11 @@ MIN_RERANKER_SCORE = _float("RAG_MIN_RERANKER_SCORE", 0.0)
 #   multi – víc formulací + RRF
 QUERY_REWRITE_MODES = ("auto", "off", "llm", "multi")
 QUERY_REWRITE = os.getenv("RAG_QUERY_REWRITE", "auto")
+# Úprava dotazu na klíčová slova (app/rag.py: optimize_query) – nezávisle na tom, jestli otázka navazuje:
+# malý model opraví překlepy, rozepíše zkratky a doplní úřední výrazy / synonyma. Výsledek jde jen do fulltextu
+# (BM25); vektor a semantic reranker dál dostávají celou otázku (po případném doplnění z konverzace).
+# Jedno volání modelu navíc u každé otázky. Nepoužije se u „víc variant + RRF“ (ty si formulace tvoří samy).
+QUERY_OPTIMIZE = _bool("RAG_QUERY_OPTIMIZE", True)    # výchozí zapnuto
 # U navazující otázky přimíchat úryvky z předpisů, které citovala předchozí odpověď
 FOLLOWUP_PREV_SOURCES = _bool("RAG_FOLLOWUP_PREV_SOURCES", True)
 MULTI_QUERY_COUNT = _int("RAG_MULTI_QUERY_COUNT", 3)
@@ -298,7 +307,7 @@ def as_dict() -> dict:
         "search_mode": SEARCH_MODE, "search_modes": list(SEARCH_MODES),
         "top_k": TOP_K, "vector_k": VECTOR_K, "vector_weight": VECTOR_WEIGHT,
         "min_reranker_score": MIN_RERANKER_SCORE,
-        "query_rewrite": QUERY_REWRITE, "query_rewrite_modes": list(QUERY_REWRITE_MODES),
+        "query_rewrite": QUERY_REWRITE, "query_rewrite_modes": list(QUERY_REWRITE_MODES), "query_optimize": QUERY_OPTIMIZE,
         "multi_query_count": MULTI_QUERY_COUNT, "use_parent": USE_PARENT,
         "expand_refs": EXPAND_REFS, "expand_max_refs": EXPAND_MAX_REFS,
         "neighbors": NEIGHBORS, "neighbors_top": NEIGHBORS_TOP,

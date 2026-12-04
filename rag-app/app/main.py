@@ -152,6 +152,7 @@ class ChatRequest(BaseModel):
     debug: bool = False
     # Pokročilé ladění vyhledávání (viz rag.search a docs/TECHNICKY_PRUVODCE.md)
     rewrite: Literal["auto", "off", "llm", "multi"] | None = None
+    optimize: bool | None = None           # upravit dotaz na klíčová slova pro fulltext (u každé otázky)
     vector_weight: float | None = Field(default=None, gt=0, le=10)
     min_reranker_score: float | None = Field(default=None, ge=0, le=4)
     expand_refs: bool | None = None        # dohledat články/§, na které nalezený úsek odkazuje
@@ -253,7 +254,7 @@ def _history_user(request: Request) -> str | None:
 
 
 def _settings(req) -> dict:
-    return {k: getattr(req, k) for k in ("mode", "top_k", "rewrite", "expand_refs", "neighbors", "llm_rerank",
+    return {k: getattr(req, k) for k in ("mode", "top_k", "rewrite", "optimize", "expand_refs", "neighbors", "llm_rerank",
                                          "answer_check", "source", "doc_scan", "explore", "depth", "retry_of") if getattr(req, k, None) not in (None, "")}
 
 
@@ -635,7 +636,7 @@ def _chat_params(req: ChatRequest) -> dict:
             "filter": rag.build_filter(doc_type=req.doc_type, source=source),
             "source": source, "doc_scan": req.doc_scan, "explore": req.explore, "depth": req.depth,
             "retry_of": req.retry_of, "followups": req.followups,
-            "debug": req.debug, "rewrite": req.rewrite, "vector_weight": req.vector_weight,
+            "debug": req.debug, "rewrite": req.rewrite, "optimize": req.optimize, "vector_weight": req.vector_weight,
             "min_reranker_score": req.min_reranker_score, "expand_refs": req.expand_refs,
             "neighbors": req.neighbors, "llm_rerank_on": req.llm_rerank,
             "answer_check": req.answer_check}
@@ -805,6 +806,7 @@ class EvalRunRequest(BaseModel):
     mode: Literal["keyword", "vector", "hybrid", "hybrid_semantic"] | None = None
     top_k: int | None = Field(default=None, ge=1, le=50)
     rewrite: Literal["auto", "off", "llm", "multi"] | None = None
+    optimize: bool | None = None
     expand_refs: bool | None = None
     neighbors: int | None = Field(default=None, ge=0, le=3)
     llm_rerank: bool | None = None
@@ -938,7 +940,7 @@ def eval_items(sid: str, qid: str, req: EvalItemsRequest):
 
 @app.post("/api/eval/runs")
 def eval_run(req: EvalRunRequest):
-    params = {"mode": req.mode, "top_k": req.top_k, "rewrite": req.rewrite, "expand_refs": req.expand_refs,
+    params = {"mode": req.mode, "top_k": req.top_k, "rewrite": req.rewrite, "optimize": req.optimize, "expand_refs": req.expand_refs,
               "neighbors": req.neighbors, "llm_rerank_on": req.llm_rerank, "answer_check": req.answer_check}
 
     def run(ev):

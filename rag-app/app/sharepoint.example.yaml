@@ -4,6 +4,9 @@
 # (_sharepoint/config.yaml v kontejneru dokumentů). Tento soubor (app/sharepoint.example.yaml) je vzor – použije se,
 # dokud na stránce nic neuložíte (nebo přes SP_CONFIG_FILE pro CLI).
 #
+# Každý zdroj má vlastní kontejner v Blob Storage a vlastní index v AI Search se stejným názvem,
+# odvozeným z name ("Provoz Směrnice" → provoz-smernice). Oba se založí při prvním kopírování.
+#
 # Přístup: app registrace s client secretem (SP_TENANT_ID, SP_CLIENT_ID, SP_CLIENT_SECRET),
 # Microsoft Graph → Application permission Sites.Selected + admin consent, na každou lokalitu
 # udělené oprávnění Read (Grant-PnPAzureADAppSitePermission).
@@ -17,13 +20,15 @@ defaults:
   metadata_sidecar: true   # vedle souboru uložit <soubor>.sharepoint.json se všemi metadaty (sloupce knihovny, autor, verze…)
 
 sources:
-  - name: provoz                                   # krátký identifikátor (písmena, číslice, - _)
+  - name: provoz                                   # název zdroje → kontejner a index „provoz“
     site: https://TENANT.sharepoint.com/sites/Provoz
     library: Dokumenty                             # knihovna dokumentů; vynechat = výchozí knihovna lokality
     folders:                                       # cesty uvnitř knihovny; "/" = celá knihovna
       - Směrnice
       - Manuály/2026
-    target: sharepoint/provoz                      # složka v Blob Storage (výchozí sharepoint/<name>)
+    # container: provoz                            # kontejner i index; vynechat = z name (malá písmena, bez diakritiky, pomlčky)
+    label: Provozní předpisy                       # název indexu v chatu (výchozí = name)
+    allow: ["*"]                                   # kdo index v chatu vidí; vynechat = neměnit (nový index jen správci)
     doctype: smernice                              # typ dokumentu pro filtr v chatu (volitelné)
 
   # - name: bezpecnost

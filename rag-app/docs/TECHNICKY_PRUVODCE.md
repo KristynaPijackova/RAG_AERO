@@ -264,6 +264,7 @@ https://support.microsoft.com/office/create-accessible-pdfs-064625e0-56ea-4e16-a
 | váha vektoru | Pokročilé → Váha vektoru | `--vector-weight` | `RAG_VECTOR_WEIGHT` | vliv vektorové části v RRF (1 = rovnocenné) |
 | práh rerankeru | Pokročilé → Min. skóre | `--min-score` | `RAG_MIN_RERANKER_SCORE` | zahodí úryvky se skóre 0–4 pod prahem |
 | přeformulování | Pokročilé → Přeformulovat | `--rewrite` | `RAG_QUERY_REWRITE` | off / llm / multi (viz níže) |
+| klíčová slova | Pokročilé → Upravit dotaz na klíčová slova | – | `RAG_QUERY_OPTIMIZE` | u každé otázky (i nenavazující) model upraví dotaz pro fulltext: překlepy, zkratky, úřední výrazy; vektor a reranker čtou celou otázku. Prompt „optimize“ na /prompty |
 | filtr | Typ dokumentu | `--doc-type`, `--filter` | – | OData filtr (typ, datum) |
 | jeden dokument | 🔎 u zdroje nebo v seznamu dokumentů | `--source` | – | další otázky jen v jedné směrnici (`source eq '…'`), zruší se ✕ |
 | kontrola odpovědi | Pokročilé → Kontrola odpovědi (ne / označit / opravit) | `--check flag\|fix` (ask, run_eval) | `RAG_ANSWER_CHECK` | po vygenerování ověří citace [n] a tvrzení proti úryvkům; `fix` tvrzení bez opory odstraní/opraví; 1–2 volání modelu navíc |

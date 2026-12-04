@@ -83,8 +83,10 @@
 
   <section class="card admin-only" aria-labelledby="hConf">
     <h2 id="hConf">Co kopírovat</h2>
-    <p class="hint">Seznam lokalit a složek v YAML. Každý zdroj se zkopíruje do složky <code>target</code> v Blob Storage
-      se stejnou strukturou podsložek jako v knihovně. Vedle každého souboru je <code>*.sharepoint.json</code> se všemi
+    <p class="hint">Seznam lokalit a složek v YAML. Každý zdroj má <b>vlastní kontejner v Blob Storage a vlastní index</b>
+      se stejným názvem (odvozený z <code>name</code>: malá písmena bez diakritiky a pomlčky, např. „Provoz Směrnice“ →
+      <code>provoz-smernice</code>); oba se založí při prvním kopírování. Soubory mají stejnou strukturu podsložek jako
+      v knihovně. Vedle každého souboru je <code>*.sharepoint.json</code> se všemi
       metadaty (sloupce knihovny, autor, verze, odkaz). <span id="origin"></span></p>
     <textarea id="yaml" spellcheck="false" aria-label="Konfigurace v YAML"></textarea>
     <div class="btns">
@@ -97,10 +99,13 @@
     <details>
       <summary>Nápověda k polím</summary>
       <ul>
-        <li><b>name</b> – identifikátor zdroje (bez diakritiky); <b>site</b> – URL lokality.</li>
+        <li><b>name</b> – název zdroje (unikátní, smí mít diakritiku i mezery); <b>site</b> – URL lokality.</li>
+        <li><b>container</b> – název kontejneru a indexu, když nemá vzniknout z <code>name</code> (také se normalizuje);
+          3–63 znaků, každý zdroj jiný, ne názvy, které používá aplikace (výchozí kontejner a index, evaluace…).</li>
+        <li><b>label</b> – název indexu v chatu (výchozí <code>name</code>); <b>allow</b> – kdo index v chatu vidí: app role,
+          object ID skupiny / uživatele, UPN, <code>"*"</code> = všichni; vynechat = neměnit (nový index vidí jen správci).</li>
         <li><b>library</b> – knihovna dokumentů (zobrazovaný název, např. „Dokumenty“, nebo název z URL „Shared Documents“); vynechat = výchozí.</li>
         <li><b>folders</b> – cesty uvnitř knihovny, „/“ = celá knihovna; <b>recursive</b> – i podsložky.</li>
-        <li><b>target</b> – složka v Blob Storage (výchozí <code>sharepoint/&lt;name&gt;</code>); zdroje se nesmí překrývat.</li>
         <li><b>extensions</b> – jen tyto přípony (prázdné = vše; indexují se jen PDF, DOCX, TXT, MD, CSV a obrázky);
           <b>exclude</b> – vzory k vynechání, např. <code>"*.tmp"</code>, <code>"Archiv/*"</code>.</li>
         <li><b>doctype</b> – typ dokumentu pro filtr v chatu; <b>max_file_mb</b> – větší soubory se přeskočí.</li>
@@ -148,7 +153,7 @@ function msg(text, ok) {
 function summary(parsed) {
   const s = parsed.sources || [];
   return `${s.length} zdrojů (${s.filter(x => x.enabled).length} zapnutých): ` +
-    s.map(x => `${x.name} → ${x.target}/`).join(", ");
+    s.map(x => `${x.name} → kontejner a index ${x.container}`).join(", ");
 }
 
 async function loadConfig() {
@@ -203,6 +208,8 @@ $("testBtn").addEventListener("click", async () => {
     $("testResult").innerHTML = `<table><thead><tr><th>Zdroj</th><th>Lokalita / knihovna</th><th>Složky</th></tr></thead><tbody>` +
       rows.map(r => `<tr><td><span class="${r.ok ? "ok" : "bad"}">${r.ok ? "✓" : "✕"}</span> ${esc(r.name)}${r.enabled ? "" : ' <span class="hint">(vypnutý)</span>'}</td>` +
         `<td>${esc(r.site_title || r.site)}${r.library ? `<br><span class="hint">knihovna ${esc(r.library)}</span>` : ""}` +
+        `<br><span class="hint">→ kontejner a index ${esc(r.container)}${r.index_exists ? "" : " (založí se)"}</span>` +
+        `${r.index_foreign ? '<br><span class="bad">Index už v aplikaci je a nezaložil ho scraper – zvolte jiný container.</span>' : ""}` +
         `${r.error ? `<br><span class="bad">${esc(r.error)}</span>` : ""}</td>` +
         `<td>${(r.folders || []).map(f => `<span class="${f.ok ? "ok" : "bad"}">${f.ok ? "✓" : "✕"}</span> ${esc(f.folder)}` +
           (f.error ? ` <span class="bad">${esc(f.error)}</span>` : "")).join("<br>")}</td></tr>`).join("") + `</tbody></table>`;
@@ -227,7 +234,10 @@ function drawReport(r) {
        `<th class="num">Jen metadata</th><th class="num">Smazané</th><th class="num">Beze změny</th><th class="num">Přeskočeno</th><th class="num">Chyby</th></tr></thead><tbody>`;
   const n = (s, k) => (s[k] || []).length + (s[k + "_more"] || 0);
   for (const s of r.sources || []) {
-    h += `<tr><td>${esc(s.name)}<br><span class="hint">→ ${esc(s.target)}/</span></td><td class="num">${s.files}</td><td class="num">${n(s, "new")}</td>` +
+    const tgt = `→ kontejner a index ${esc(s.container)}` + (s.created && s.created.length ? ` (nově: ${esc(s.created.join(", "))})` : "") +
+      (r.dry_run && s.index_exists === false ? " (při kopírování se založí)" : "") +
+      (s.index_foreign ? ' <span class="bad">– index už existuje a nepatří scraperu</span>' : "");
+    h += `<tr><td>${esc(s.name)}<br><span class="hint">${tgt}</span></td><td class="num">${s.files}</td><td class="num">${n(s, "new")}</td>` +
       `<td class="num">${n(s, "updated")}</td><td class="num">${n(s, "meta_only")}</td><td class="num">${n(s, "deleted")}</td>` +
       `<td class="num">${s.unchanged}</td><td class="num">${n(s, "skipped")}</td><td class="num ${s.errors.length ? "bad" : ""}">${n(s, "errors")}</td></tr>`;
     const det = list(r.dry_run ? "Přibude" : "Nové", s.new, x => x, s.new_more) + list(r.dry_run ? "Změní se" : "Změněné", s.updated, x => x, s.updated_more) +
@@ -237,7 +247,7 @@ function drawReport(r) {
   }
   h += `</tbody></table></div>`;
   if (r.orphaned && Object.keys(r.orphaned).length)
-    h += `<p class="hint warn">Zdroje odebrané z konfigurace – jejich soubory v úložišti zůstaly: ${esc(Object.entries(r.orphaned).map(([k, v]) => `${k} (${v})`).join(", "))}. Smažte je ručně, pokud je nechcete v indexu.</p>`;
+    h += `<p class="hint warn">Zdroje odebrané z konfigurace – jejich kontejnery, soubory a indexy zůstaly: ${esc(Object.entries(r.orphaned).map(([k, v]) => `${k} (${v})`).join(", "))}. Pokud je nechcete, odeberte index na stránce Indexy a kontejner smažte ručně.</p>`;
   if (r.sync) h += r.sync.error ? `<p class="msg err">Synchronizace indexu selhala: ${esc(r.sync.error)}</p>`
     : `<p class="hint">Synchronizace indexu: přibylo ${r.sync.add ?? 0}, aktualizováno ${r.sync.update ?? 0}, odstraněno ${r.sync.delete ?? 0}` +
       `${(r.sync.errors || []).length ? `, <span class="bad">chyb ${r.sync.errors.length}</span>` : ""}.</p>`;

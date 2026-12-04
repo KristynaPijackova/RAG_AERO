@@ -617,7 +617,7 @@ def build_filter(doc_type: str | None = None, odata: str | None = None, source: 
 
 def search(query: str, mode: str | None = None, top_k: int | None = None, filter: str | None = None,
            *, vector_weight: float | None = None, min_reranker_score: float | None = None,
-           select: str | None = None) -> tuple[list[dict], str]:
+           select: str | None = None, keywords: str | None = None) -> tuple[list[dict], str]:
     """Vyhledá úryvky. Vrací (úryvky, skutečně použitý režim).
 
     mode: keyword  – jen fulltext (BM25): přesná slova, čísla, kódy, jména
@@ -627,6 +627,8 @@ def search(query: str, mode: str | None = None, top_k: int | None = None, filter
                             když není k dispozici (kvóta free tieru), spadne na hybrid
     vector_weight: váha vektorové části v RRF (1 = rovnocenné, 2 = vektor dvakrát důležitější)
     min_reranker_score: úryvky se skóre rerankeru (0–4) pod prahem se zahodí (jen hybrid_semantic)
+    keywords: jiný text pro fulltext (BM25), např. klíčová slova z optimize_query(); vektor a semantic
+              reranker dál dostanou `query` (celou větu), aby se nepoškodilo hledání podle významu
 
     📖 Hybrid a RRF: https://learn.microsoft.com/azure/search/hybrid-search-ranking
     📖 Váha vektoru: https://learn.microsoft.com/azure/search/vector-search-how-to-query#vector-weighting
@@ -644,11 +646,14 @@ def search(query: str, mode: str | None = None, top_k: int | None = None, filter
     query, expanded = expand_query(query)               # zkratky ↔ plné znění (RAG_ABBR_EXPAND)
     if expanded:
         log.info("Zkratky v dotazu: %s", json.dumps(expanded, ensure_ascii=False))
+    text = query
+    if keywords and keywords.strip() and keywords.strip() != query.strip():
+        text, _ = expand_query(keywords)
     body: dict = {"select": select or SELECT, "top": top_k}
     if filter:
         body["filter"] = filter
     if mode in ("keyword", "hybrid", "hybrid_semantic"):
-        body["search"] = query
+        body["search"] = text
     if mode in ("vector", "hybrid", "hybrid_semantic"):
         k = top_k if mode == "vector" else max(cfg.VECTOR_K, top_k)
         vq = {"kind": "vector", "vector": az.embed_query(query), "fields": "contentVector", "k": k}
@@ -658,7 +663,10 @@ def search(query: str, mode: str | None = None, top_k: int | None = None, filter
 
     if mode == "hybrid_semantic":
         try:
-            hits = az.search({**body, "queryType": "semantic", "semanticConfiguration": "default"}).get("value", [])
+            sem = {"queryType": "semantic", "semanticConfiguration": "default"}
+            if text != query:
+                sem["semanticQuery"] = query        # reranker čte celou otázku, ne seznam klíčových slov
+            hits = az.search({**body, **sem}).get("value", [])
             if min_score > 0:
                 kept = [h for h in hits if (h.get("@search.rerankerScore") or 0) >= min_score]
                 log.info("Práh rerankeru %.2f: %d/%d úryvků", min_score, len(kept), len(hits))
@@ -701,6 +709,29 @@ Zachovej jazyk otázky. Neodpovídej na ni. Vrať jen přeformulovaný dotaz, ni
 MULTI_PROMPT = """Vytvoř {n} různé formulace dotazu pro vyhledávání v dokumentech, které pokrývají
 otázku uživatele z různých stran (synonyma, úřední i hovorové výrazy, rozepsané zkratky).
 Doplň kontext z konverzace. Vrať JSON pole řetězců, nic dalšího."""
+
+
+OPTIMIZE_PROMPT = """Uprav dotaz zaměstnance letiště pro fulltextové vyhledávání ve vnitřních předpisech (směrnice, příkazy, provozní postupy).
+- Oprav překlepy a hovorové tvary, chybějící diakritiku doplň.
+- Zachovej všechna podstatná slova, čísla, kódy předpisů, názvy míst, rolí a útvarů.
+- Přidej úřední výrazy a synonyma, kterými se to v předpisech nejspíš píše (např. „auto“ → „vozidlo“,
+  „propustka“ → „identifikační průkaz“), a rozepiš zkratky, pokud je znáš jistě.
+- Vynech výplňová slova (jak, prosím, můžu, chci vědět…).
+Na dotaz neodpovídej a nic si nevymýšlej. Vrať jen jeden řádek klíčových slov a krátkých frází oddělených mezerou, nic dalšího."""
+
+
+def optimize_query(query: str) -> str:
+    """Dotaz → klíčová slova pro fulltext (oprava překlepů, synonyma, úřední výrazy). Běží u každé otázky,
+    navazující i nové; dostane už samostatný dotaz (po případném doplnění z konverzace). Při chybě vrací dotaz."""
+    try:
+        out = az.chat([{"role": "system", "content": prompty.get("optimize")},
+                       {"role": "user", "content": f"DOTAZ: {query}"}],
+                      max_completion_tokens=400, deployment=az.REWRITE_DEPLOYMENT or az.JUDGE_DEPLOYMENT or None)
+    except Exception as e:
+        log.warning("Úprava dotazu na klíčová slova selhala: %s", e)
+        return query
+    out = " ".join((out or "").split()).strip().strip('"„“')
+    return out[:500] or query
 
 
 def _conversation(history: list[dict] | None, limit: int = 6) -> str:
@@ -1425,7 +1456,8 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
                           expand_refs: bool | None = None, neighbors: int | None = None,
                           llm_rerank_on: bool | None = None, info: dict | None = None,
                           source: str | None = None, doc_scan_mode: str | None = None,
-                          explore_mode: str | None = None, hint: str | None = None
+                          explore_mode: str | None = None, hint: str | None = None,
+                          optimize: bool | None = None
                           ) -> tuple[list[dict], str, list[str]]:
     """Vyhledání pro otázku v konverzaci. Vrací (úryvky, režim, použité dotazy).
     `info` (volitelný dict) se doplní o výklad otázky: navazuje / dotaz / předpisy z předchozí odpovědi
@@ -1434,6 +1466,8 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
     rewrite: off   – bez historie dotaz = otázka; s historií se přidá předchozí otázka (levné)
              llm   – model přeformuluje otázku na samostatnou (1 volání chatu navíc)
              multi – model vytvoří víc formulací, každá se vyhledá a výsledky se sloučí přes RRF
+    optimize: dotaz se navíc upraví na klíčová slova pro fulltext (optimize_query) – u každé otázky, nezávisle
+             na tom, jestli navazuje (výchozí RAG_QUERY_OPTIMIZE); neplatí pro multi
     source + doc_scan_mode=auto: hledá se jen v jednom dokumentu → když se vejde, projde se celý (doc_scan),
              jinak běžné vyhledávání s filtrem na dokument.
     explore_mode: off | cut | llm – dohledání okolí useknutých úseků a (llm) chybějící části správného
@@ -1510,7 +1544,17 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
     if info is not None:
         info.update(interp)
     query = interp["query"]
+    optimize = cfg.QUERY_OPTIMIZE if optimize is None else optimize
+    if optimize:
+        kw = optimize_query(query)
+        if kw.strip() != query.strip():
+            params["keywords"] = kw
+            interp["keywords"] = kw
+            if info is not None:
+                info["keywords"] = kw
     hits, used = search(query, **params)
+    if params.get("keywords"):
+        used += " · klíčová slova"
     used += scan_note
     prev = previous_sources(history) if interp["follow_up"] and cfg.FOLLOWUP_PREV_SOURCES else []
     if prev and not _source_scoped(filter):
@@ -1531,7 +1575,7 @@ def retrieve_for_question(question: str, history: list[dict] | None = None, *, m
     hits, used = _explore(xq, hits, used)
     hits, used = _post_process(hits, used, expand, neighbors)
     hits, used = _with_attachments(query, hits, used, params, filter)
-    return hits, used, [query]
+    return hits, used, [query] + ([params["keywords"]] if params.get("keywords") else [])
 
 
 def _scan_attachments(query: str, source: str, hits: list[dict], used: str, mode: str | None) -> tuple[list[dict], str]:
@@ -1733,6 +1777,45 @@ def _finish_followups(t: threading.Thread | None, box: dict) -> list[str]:
     return box.get("items") or []
 
 
+OFF_TOPIC_ANSWER = "Na tuto otázku nemohu odpovědět. V dokumentech LP k ní nemám informaci."
+
+# Zdvořilostní zprávy (pozdrav, poděkování, dotaz na bota) – celá zpráva musí odpovídat vzoru, jinak jde o otázku.
+_SMALLTALK = [
+    (re.compile(r"(ahoj|ahoj ahoj|ahój|čau|cau|nazdar|zdravím|zdravim|dobrý den|dobry den|dobrý večer|dobry vecer"
+                r"|dobré ráno|dobre rano|hezký den|hezky den|hi|hello)"
+                r"( (jak se máš|jak se mas|jak je|jak se vede))?"),
+     "Ahoj! Zeptej se mě na cokoli z předpisů LP, třeba na vstup a vjezd, na identifikační průkazy nebo na provoz na ploše."),
+    (re.compile(r"(díky|diky|děkuji|dekuji|děkuju|dekuju|dík|dik)( moc| hodně| hodne)?|(moc|velké|velke) (díky|diky)"),
+     "Rádo se stalo! Když budeš mít další dotaz k předpisům LP, napiš ho."),
+    (re.compile(r"kdo jsi|co jsi zač|co jsi zac|co umíš|co umis|co dokážeš|co dokazes|na co se (mě|me) můžu zeptat"
+                r"|na co se (mě|me) muzu zeptat|jak to funguje"),
+     "Jsem asistent nad předpisy Letiště Praha. Odpovídám jen na základě dokumentů v indexu a u každé odpovědi uvádím zdroj."),
+]
+
+
+def _smalltalk(question: str) -> str | None:
+    """Odpověď na pozdrav, poděkování nebo dotaz na bota, pokud je celá zpráva jen tohle (jinak None)."""
+    norm = re.sub(r"[^\w\s]", " ", question.lower())
+    norm = re.sub(r"\s+", " ", norm).strip()
+    if not norm or len(norm) > 60:
+        return None
+    for rx, reply in _SMALLTALK:
+        if rx.fullmatch(norm):
+            return reply
+    return None
+
+
+def _off_topic(hits: list[dict], source: str | None) -> bool:
+    """Je otázka mimo témata dokumentů? Rozhoduje nejlepší semantické skóre úseku (viz cfg.REFUSE_BELOW).
+    Hledání v jednom dokumentu (source) se neodmítá; když skóre není k dispozici (záložní režim), nerozhoduje se."""
+    if source or not cfg.REFUSE_BELOW:
+        return False
+    if not hits:
+        return True
+    scores = [h["@search.rerankerScore"] for h in hits if h.get("@search.rerankerScore") is not None]
+    return bool(scores) and max(scores) < cfg.REFUSE_BELOW
+
+
 def answer(question: str, history: list[dict] | None = None, *, mode: str | None = None,
            top_k: int | None = None, filter: str | None = None, debug: bool = False,
            rewrite: str | None = None, vector_weight: float | None = None,
@@ -1740,7 +1823,7 @@ def answer(question: str, history: list[dict] | None = None, *, mode: str | None
            neighbors: int | None = None, llm_rerank_on: bool | None = None,
            answer_check: str | None = None, source: str | None = None, doc_scan: str | None = None,
            explore: str | None = None, depth: str | None = None, retry_of: str | None = None,
-           followups: int | None = None) -> dict:
+           followups: int | None = None, optimize: bool | None = None) -> dict:
     """Odpověď s citacemi. S debug=True vrací i dotazy, úryvky a zprávy poslané modelu.
     answer_check (off|flag|fix): výsledek kontroly je v result["check"]; u fix je v "answer" opravené znění."""
     check_mode = _check_mode(answer_check)
@@ -1749,12 +1832,22 @@ def answer(question: str, history: list[dict] | None = None, *, mode: str | None
     hint = retry_hint(retry_of)                      # opakování po zpětné vazbě „správný dokument, špatná informace“
     if not az.index_exists():
         return {"answer": NO_DOCS, "citations": [], "mode": "-"}
+    if (small := _smalltalk(question)):
+        out = {"answer": small, "citations": [], "mode": "-", "query": {}, "smalltalk": True}
+        if debug:
+            out["debug"] = {"hits": [], "messages": [{"role": "user", "content": question}], "queries": []}
+        return out
     info: dict = {"depth": depth or cfg.DEPTH, **({"retry": True} if hint else {})}
     hits, used_mode, queries = retrieve_for_question(
         question, history, mode=mode, top_k=top_k, filter=filter, rewrite=rewrite,
         vector_weight=vector_weight, min_reranker_score=min_reranker_score, expand_refs=expand_refs,
         neighbors=neighbors, llm_rerank_on=llm_rerank_on, info=info, source=source, doc_scan_mode=doc_scan,
-        explore_mode=explore, hint=hint)
+        explore_mode=explore, hint=hint, optimize=optimize)
+    if _off_topic(hits, source):
+        out = {"answer": OFF_TOPIC_ANSWER, "citations": [], "mode": used_mode, "query": info, "off_topic": True}
+        if debug:
+            out["debug"] = _debug(build_messages(question, hits, history, hint), hits, filter, queries)
+        return out
     mark_validity(hits)
     messages = build_messages(question, hits, history, hint)
     fu = _start_followups(info.get("query") or question, hits, followups)
@@ -1779,7 +1872,7 @@ def answer_stream(question: str, history: list[dict] | None = None, *, mode: str
                   answer_check: str | None = None, source: str | None = None,
                   doc_scan: str | None = None, explore: str | None = None,
                   depth: str | None = None, retry_of: str | None = None,
-                  followups: int | None = None) -> Iterator[dict]:
+                  followups: int | None = None, optimize: bool | None = None) -> Iterator[dict]:
     """Stejné jako answer(), ale po událostech: nejdřív `meta` (zdroje), pak `delta` (kousky textu), nakonec `done`.
     S kontrolou odpovědi přijde po posledním `delta` ještě `check` (výsledek) a u opravy předtím `replace`
     (celý opravený text, který nahradí streamovanou odpověď)."""
@@ -1792,6 +1885,14 @@ def answer_stream(question: str, history: list[dict] | None = None, *, mode: str
         yield {"type": "delta", "text": NO_DOCS}
         yield {"type": "done"}
         return
+    if (small := _smalltalk(question)):
+        meta = {"type": "meta", "mode": "-", "citations": [], "answer_check": "off", "query": {}, "smalltalk": True}
+        if debug:
+            meta["debug"] = {"hits": [], "messages": [{"role": "user", "content": question}], "queries": []}
+        yield meta
+        yield {"type": "delta", "text": small}
+        yield {"type": "done"}
+        return
     if source and doc_scan == "auto":
         yield {"type": "status", "text": f"Procházím celý dokument „{source}“…"}
     info: dict = {"depth": depth or cfg.DEPTH, **({"retry": True} if hint else {})}
@@ -1799,7 +1900,15 @@ def answer_stream(question: str, history: list[dict] | None = None, *, mode: str
         question, history, mode=mode, top_k=top_k, filter=filter, rewrite=rewrite,
         vector_weight=vector_weight, min_reranker_score=min_reranker_score, expand_refs=expand_refs,
         neighbors=neighbors, llm_rerank_on=llm_rerank_on, info=info, source=source, doc_scan_mode=doc_scan,
-        explore_mode=explore, hint=hint)
+        explore_mode=explore, hint=hint, optimize=optimize)
+    if _off_topic(hits, source):
+        meta = {"type": "meta", "mode": used_mode, "citations": [], "answer_check": "off", "query": info, "off_topic": True}
+        if debug:
+            meta["debug"] = _debug(build_messages(question, hits, history, hint), hits, filter, queries)
+        yield meta
+        yield {"type": "delta", "text": OFF_TOPIC_ANSWER}
+        yield {"type": "done"}
+        return
     mark_validity(hits)
     messages = build_messages(question, hits, history, hint)
     meta = {"type": "meta", "mode": used_mode, "citations": citations(hits), "answer_check": check_mode, "query": info}

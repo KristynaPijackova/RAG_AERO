@@ -604,7 +604,7 @@ def missing_documents(scenarios: list[dict], indexed: set[str]) -> list[dict]:
 # Běh
 # =============================================================================
 
-SEARCH_PARAMS = ("mode", "top_k", "rewrite", "vector_weight", "min_reranker_score", "expand_refs", "neighbors",
+SEARCH_PARAMS = ("mode", "top_k", "rewrite", "optimize", "vector_weight", "min_reranker_score", "expand_refs", "neighbors",
                  "llm_rerank_on", "answer_check", "explore", "depth", "doc_scan")
 
 
@@ -620,7 +620,7 @@ def create_run(sid: str, params: dict | None = None, label: str = "", judge_on: 
            "judge_model": (az.JUDGE_DEPLOYMENT or az.CHAT_DEPLOYMENT) if judge_on else None,
            "chat_model": az.CHAT_DEPLOYMENT, "index": az.SEARCH_INDEX, "limit": limit,
            "config": {k: v for k, v in cfg.as_dict().items() if k in ("chunk_strategy", "chunk_chars", "chunk_overlap",
-                                                                       "enrich", "search_mode", "top_k", "query_rewrite",
+                                                                       "enrich", "search_mode", "top_k", "query_rewrite", "query_optimize",
                                                                        "prompt_file")},
            "status": "čeká", "created": _now(), "progress": {"done": 0, "total": min(meta["count"], limit or meta["count"])}}
     st.put(f"behy/{rid}/beh.json", _jdump(run))

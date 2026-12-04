@@ -4,9 +4,10 @@ Platnost předpisů: který dokument v indexu je nahrazený novějším (a čím
 Počítá se z karet dokumentů (app/doc_meta.py) – bez volání modelu, jen z polí `code`, `replaces`, `valid_from`:
 
 1. **„Nahrazuje / ruší“** – dokument B uvádí v kartě kód dokumentu A → A je nahrazený dokumentem B.
-2. **Stejný kód** – víc dokumentů se zcela stejným kódem (nahraná nová verze téhož předpisu): platí ten
-   s nejpozdější účinností, ostatní jsou nahrazené. Písmeno a rok jsou součástí kódu – LP-SM-004C, LP-SM-004D
-   a LP-SM-004J nebo LP-SM-001/2025 a LP-SM-001/2026 jsou různé předpisy, ne revize jednoho.
+2. **Revize téhož předpisu** – předpis = typ + číslo + ROK (LP-SM-004/2019). Písmeno za číslem je revize
+   (LP-SM-004A/2019 → LP-SM-004B/2019): platí nejnovější revize, ostatní jsou nahrazené. Stejné číslo s jiným
+   rokem je jiný předpis (LP-SM-004/2008 ≠ LP-SM-004/2019; LP-SM-001/2025 ≠ LP-SM-001/2026). Velká aktualizace
+   dostane nové číslo nebo rok a její vztah k předchozímu předpisu se určuje přes pole `replaces`.
 3. **Budoucí účinnost** – `valid_from` je po dnešku → „zatím neúčinný“; starší revize do té doby platí dál.
 
 Výsledek: {název souboru: {"state": "superseded" | "future", "by", "by_code", "by_title", "reason", "valid_from"}}
@@ -17,7 +18,7 @@ stav v seznamu dokumentů a volitelně vyřazení nahrazených předpisů z vyhl
 
     >>> from app import validity
     >>> validity.compute([{"name": "a.pdf", "code": "LP-SD-001D/2019"},
-    ...                   {"name": "b.pdf", "code": "LP-SD-001E/2021", "replaces": ["LP-SD-001D/2019"]}])
+    ...                   {"name": "b.pdf", "code": "LP-SD-001E/2019"}])
     {'a.pdf': {'state': 'superseded', 'by': 'b.pdf', ...}}
 """
 from __future__ import annotations
@@ -61,9 +62,10 @@ def _in_effect(d: dict, today: str) -> bool:
     return not d.get("valid_from") or d["valid_from"][:10] <= today
 
 
-def _order(d: dict) -> str:
-    """Pořadí dokumentů se stejným kódem: účinnost od (prázdné = nejstarší)."""
-    return (d.get("valid_from") or "")[:10]
+def _order(d: dict) -> tuple:
+    """Pořadí revizí téhož předpisu: písmeno revize, rok, účinnost od (prázdné = nejstarší)."""
+    s = series(d.get("code")) or ("", "", "")
+    return (len(s[1]), s[1], s[2], (d.get("valid_from") or "")[:10])
 
 
 def compute(docs: list[dict], today: str | None = None) -> dict[str, dict]:
@@ -93,11 +95,14 @@ def compute(docs: list[dict], today: str | None = None) -> dict[str, dict]:
                         and mentions(entry, a["code"]):
                     mark(a, b, f"ruší ho {b.get('code') or b['name']}")
 
-    # 3. Stejný kód: platí nejnovější účinný (písmeno a rok jsou součástí kódu, nejde o revize)
+    # 3. Revize téhož předpisu (typ + číslo + ROK): platí nejnovější účinná. Stejné číslo s jiným rokem se nemíchá.
     groups: dict[str, list[dict]] = {}
     for d in docs:
-        if d.get("code"):
-            groups.setdefault(norm_code(d["code"]), []).append(d)
+        if not d.get("code"):
+            continue
+        s = series(d["code"])
+        key = f"{s[0]}/{s[2]}" if s and s[2] else (s[0] if s else norm_code(d["code"]))
+        groups.setdefault(key, []).append(d)
     for members in groups.values():
         current = [d for d in members if _in_effect(d, today)]
         if len(members) < 2 or not current:

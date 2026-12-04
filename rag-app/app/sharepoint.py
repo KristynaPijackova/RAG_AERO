@@ -5,11 +5,18 @@ i s metadaty. Index pak srovná stávající synchronizace (app/sync.py) – kop
     SharePoint (lokalita / knihovna / složka)
         │  Microsoft Graph, app-only token (client ID + client secret)
         ▼
-    Blob Storage  <target>/<cesta v knihovně>/soubor.pdf            ← originál, metadata blobu sp_*
-                  <target>/<cesta v knihovně>/soubor.pdf.sharepoint.json   ← všechna metadata (sloupce knihovny…)
+    Blob Storage  kontejner <zdroj>: <cesta v knihovně>/soubor.pdf                  ← originál, metadata blobu sp_*
+                                     <cesta v knihovně>/soubor.pdf.sharepoint.json  ← všechna metadata (sloupce…)
         │  app/sync.py (nové / změněné / smazané podle ETagu blobu)
         ▼
-    AI Search index
+    AI Search index <zdroj>  (stejný název jako kontejner, v registru indexů app/indexy.py)
+
+Každý zdroj z YAML má vlastní kontejner a vlastní index se stejným názvem. Název se odvodí z `name`
+(nebo z `container`, je-li uvedený) a normalizuje: malá písmena bez diakritiky, číslice a pomlčky
+(„Provoz Směrnice“ → provoz-smernice), 3–63 znaků – to splňuje pravidla kontejneru i indexu.
+Kontejner a index se založí při prvním kopírování; index se zapíše do registru indexů s vlastníkem
+`sharepoint` = název zdroje (cizí index se stejným názvem scraper nepřevezme). Kdo index v chatu vidí,
+určuje `allow` (jako na stránce Indexy; prázdné = jen správci).
 
 Proč Microsoft Graph a ne CSOM / SharePoint REST: SharePoint Online přijímá app-only tokeny z Entra ID
 jen s certifikátem, s client secretem je odmítne („Unsupported app only token“). Graph client secret
@@ -42,6 +49,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, unquote, urlparse
@@ -66,8 +74,24 @@ DOWNLOAD_TIMEOUT = 300
 REPORT_LIST_MAX = 300                                           # kolik názvů souborů držet v hlášení na seznam
 
 DEFAULTS = {"library": None, "folders": ["/"], "recursive": True, "extensions": [], "exclude": [],
-            "delete_removed": True, "max_file_mb": 200, "metadata_sidecar": True, "doctype": None, "enabled": True}
-_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+            "delete_removed": True, "max_file_mb": 200, "metadata_sidecar": True, "doctype": None, "enabled": True,
+            "label": None, "allow": None}
+NAME_MAX = 60
+
+
+def slugify(text: str) -> str:
+    """Název kontejneru / indexu: malá písmena bez diakritiky, číslice, jednotlivé pomlčky, max 63 znaků."""
+    s = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode("ascii").lower()
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+    return s[:63].rstrip("-")
+
+
+def _reserved_names() -> set[str]:
+    """Kontejnery a indexy, které používá aplikace sama – zdroj SharePointu je nesmí dostat."""
+    from . import config as cfg
+    names = {az.BLOB_CONTAINER, az.SEARCH_INDEX, cfg.EVAL_CONTAINER, cfg.SETTINGS_CONTAINER,
+             os.getenv("RAG_TRAINING_INDEX", "trenink-knihy")}
+    return {n for n in names if n}
 
 
 def configured() -> bool:
@@ -128,24 +152,43 @@ def parse_config(text: str) -> dict:
     sources_raw = raw.get("sources") or []
     if not isinstance(sources_raw, list):
         raise ValueError("sources musí být seznam zdrojů (položky začínají „- name: …“).")
-    sources, names, errors = [], set(), []
-    allowed = set(DEFAULTS) | {"name", "site", "target"}
+    sources, names, conts, errors = [], set(), {}, []
+    allowed = set(DEFAULTS) | {"name", "site", "container"}
+    reserved = _reserved_names()
     for i, s in enumerate(sources_raw, 1):
         where = f"zdroj č. {i}"
         try:
             if not isinstance(s, dict):
                 raise ValueError("musí být objekt (name, site, folders…)")
             where = f"zdroj „{s.get('name') or i}“"
+            if "target" in s:
+                raise ValueError("target se už nepoužívá – každý zdroj má vlastní kontejner a index; název se odvodí"
+                                 " z name, jiný lze zadat klíčem container")
             bad = set(s) - allowed
             if bad:
                 raise ValueError(f"neznámé klíče {', '.join(sorted(bad))} (povolené: {', '.join(sorted(allowed))})")
             src = {**defaults, **s}
             name = str(src.get("name") or "").strip()
-            if not _NAME_RE.match(name):
-                raise ValueError("name je povinné, jen písmena bez diakritiky, číslice, - a _ (max 40 znaků)")
+            if not name or len(name) > NAME_MAX:
+                raise ValueError(f"name je povinné (max {NAME_MAX} znaků)")
             if name in names:
                 raise ValueError("name se opakuje")
             names.add(name)
+            container = slugify(src.get("container") or name)
+            if len(container) < 3:
+                raise ValueError(f"z {'container' if src.get('container') else 'name'} vychází název kontejneru"
+                                 f" „{container}“ – potřeba aspoň 3 písmena nebo číslice")
+            if container in reserved:
+                raise ValueError(f"kontejner / index „{container}“ používá aplikace sama – zvolte jiné name nebo container")
+            if container in conts:
+                raise ValueError(f"kontejner / index „{container}“ už má zdroj „{conts[container]}“ – zvolte jiný container")
+            conts[container] = name
+            allow = src.get("allow")
+            if allow is not None:
+                allow = [allow] if isinstance(allow, str) else allow
+                if not isinstance(allow, list):
+                    raise ValueError('allow musí být seznam (app role, object ID skupiny / uživatele, UPN, "*")')
+                allow = [str(a).strip() for a in allow if str(a).strip()]
             site = str(src.get("site") or "").strip().rstrip("/")
             u = urlparse(site)
             if u.scheme != "https" or not u.hostname or not u.hostname.endswith(".sharepoint.com"):
@@ -158,16 +201,15 @@ def parse_config(text: str) -> dict:
             exts = sorted({("." + str(e).lower().lstrip(".")) for e in exts if str(e).strip()})
             exclude = src.get("exclude") or []
             exclude = [exclude] if isinstance(exclude, str) else [str(x) for x in exclude]
-            target = _clean_path(src.get("target") or f"sharepoint/{name}")
-            if not target or target.startswith("_"):
-                raise ValueError("target nesmí být prázdný ani začínat „_“ (to jsou interní složky aplikace)")
             try:
                 max_mb = float(src.get("max_file_mb") or DEFAULTS["max_file_mb"])
             except (TypeError, ValueError):
                 raise ValueError("max_file_mb musí být číslo") from None
             sources.append({
                 "name": name, "site": site, "library": (str(src["library"]).strip() or None) if src.get("library") else None,
-                "folders": folders, "target": target, "recursive": bool(src.get("recursive")),
+                "folders": folders, "container": container, "index": container,
+                "label": (str(src["label"]).strip() or None) if src.get("label") else None, "allow": allow,
+                "recursive": bool(src.get("recursive")),
                 "extensions": exts, "exclude": exclude, "delete_removed": bool(src.get("delete_removed")),
                 "max_file_mb": max_mb, "metadata_sidecar": bool(src.get("metadata_sidecar")),
                 "doctype": (str(src["doctype"]).strip() or None) if src.get("doctype") else None,
@@ -175,10 +217,6 @@ def parse_config(text: str) -> dict:
             })
         except ValueError as e:
             errors.append(f"{where}: {e}")
-    targets = sorted((s["target"] + "/", s["name"]) for s in sources)
-    for (t1, n1), (t2, n2) in zip(targets, targets[1:]):
-        if t2.startswith(t1):
-            errors.append(f"zdroje „{n1}“ a „{n2}“ mají překrývající se target ({t1.rstrip('/')} / {t2.rstrip('/')})")
     if errors:
         raise ValueError("\n".join(errors))
     return {"defaults": defaults, "sources": sources}
@@ -408,7 +446,8 @@ _progress: dict = {"running": False}
 
 
 def _copy_source(src: dict, state: dict, dry_run: bool) -> dict:
-    rep = {"name": src["name"], "site": src["site"], "target": src["target"], "files": 0, "unchanged": 0,
+    rep = {"name": src["name"], "site": src["site"], "container": src["container"], "index": src["index"],
+           "files": 0, "unchanged": 0,
            "new": [], "updated": [], "meta_only": [], "deleted": [], "skipped": [], "errors": []}
     complete = True
     seen: set[str] = set()
@@ -428,7 +467,7 @@ def _copy_source(src: dict, state: dict, dry_run: bool) -> dict:
             continue
         for path, it in files:
             rep["files"] += 1
-            blob = f"{src['target']}/{path}"
+            blob = az.make_source(src["container"], path)       # "<kontejner>::<cesta>"
             _progress.update(current=blob, done=_progress.get("done", 0) + 1)
             why = _matches(path, src)
             if why:
@@ -479,8 +518,53 @@ def _copy_source(src: dict, state: dict, dry_run: bool) -> dict:
                     except Exception as e:
                         rep["errors"].append({"where": b, "error": str(e)[:500]})
                         continue
-                rep["deleted"].append(b[len(src["target"]) + 1:])
+                rep["deleted"].append(az.split_source(b)[1])
     return rep
+
+
+def ensure_target(src: dict) -> dict:
+    """Založí kontejner a index zdroje (pokud nejsou) a zapíše index do registru (app/indexy.py).
+    Index, který v registru je a nezaložil ho scraper, nepřevezme (ValueError)."""
+    from . import indexy
+    name = src["container"]
+    created = []
+    if name not in indexy.containers():
+        created.append("kontejner")
+    indexy.create_container(name)                        # PUT kontejneru je idempotentní
+    info = indexy.load(force=True)["indexes"].get(name)
+    if info is None:
+        r = indexy.create(name, label=src["label"] or src["name"], allow=src["allow"] or [],
+                          containers=[name], user=f"sharepoint:{src['name']}")
+        created.append("index (převzat ze služby)" if r.get("existed") else "index")
+    elif not info.get("sharepoint"):
+        raise ValueError(f"Index {name} už v aplikaci je a nezaložil ho SharePoint scraper – zvolte zdroji jiný"
+                         " container (nebo index odeberte na stránce Indexy).")
+
+    def fn(reg):
+        i = reg["indexes"][name]
+        i["sharepoint"] = src["name"]
+        if name not in i.setdefault("containers", []):
+            i["containers"].append(name)
+        if src["label"]:
+            i["label"] = src["label"]
+        if src["allow"] is not None:
+            i["allow"] = list(src["allow"])
+    indexy._edit(fn)
+    if created:
+        log.info("SHAREPOINT zdroj %s: založeno %s (%s)", src["name"], ", ".join(created), name)
+    return {"created": created}
+
+
+def _target_exists(src: dict) -> dict:
+    """Pro plán nanečisto a test: existuje kontejner / index zdroje, a patří scraperu?"""
+    from . import indexy
+    try:
+        reg = indexy.load()
+        info = reg["indexes"].get(src["index"])
+        return {"container_exists": src["container"] in reg["containers"], "index_exists": info is not None,
+                "index_foreign": bool(info is not None and not info.get("sharepoint"))}
+    except Exception as e:
+        return {"target_error": str(e)[:300]}
 
 
 def run(dry_run: bool = False, only: list[str] | None = None, then_sync: bool = False) -> dict:
@@ -499,7 +583,19 @@ def run(dry_run: bool = False, only: list[str] | None = None, then_sync: bool = 
             if not src["enabled"] or (only and src["name"] not in only):
                 continue
             _progress["source"] = src["name"]
-            report["sources"].append(_copy_source(src, state, dry_run))
+            if dry_run:
+                target = _target_exists(src)
+            else:
+                try:
+                    target = ensure_target(src)
+                except Exception as e:
+                    log.exception("sharepoint %s: kontejner / index", src["name"])
+                    report["sources"].append({"name": src["name"], "site": src["site"], "container": src["container"],
+                                              "index": src["index"], "files": 0, "unchanged": 0, "new": [], "updated": [],
+                                              "meta_only": [], "deleted": [], "skipped": [],
+                                              "errors": [{"where": "kontejner / index", "error": str(e)[:500]}]})
+                    continue
+            report["sources"].append(_copy_source(src, state, dry_run) | target)
             if not dry_run:
                 _save_json(STATE_BLOB, state)               # průběžně, ať se při pádu neztratí hotová práce
         known = {s["name"] for s in conf["sources"]}
@@ -510,16 +606,9 @@ def run(dry_run: bool = False, only: list[str] | None = None, then_sync: bool = 
         report["orphaned"] = orphans                        # zdroje odebrané z konfigurace – soubory v úložišti zůstaly
         changed = sum(len(s["new"]) + len(s["updated"]) + len(s["deleted"]) for s in report["sources"])
         report["changed"] = changed
-        if then_sync and not dry_run and changed:
-            from . import sync
-            _progress["source"], _progress["current"] = "", "synchronizace indexu"
-            try:
-                r = sync.sync()
-                report["sync"] = {k: (len(v) if isinstance(v, list) else v) for k, v in r.items() if k != "skipped_reasons"}
-                report["sync"]["errors"] = r.get("errors", [])[:50]
-            except Exception as e:
-                log.exception("sharepoint → sync")
-                report["sync"] = {"error": str(e)[:500]}
+        to_sync = [s["index"] for s in report["sources"] if s["new"] or s["updated"] or s["deleted"]]
+        if then_sync and not dry_run and to_sync:
+            report["sync"] = _sync_indexes(to_sync)
         report["seconds"] = round(time.time() - t0, 1)
         report["finished"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         report = _cap(report)
@@ -535,6 +624,27 @@ def run(dry_run: bool = False, only: list[str] | None = None, then_sync: bool = 
     finally:
         _progress["running"] = False
         _run_lock.release()
+
+
+def _sync_indexes(names: list[str]) -> dict:
+    """Synchronizace jen indexů zdrojů, ve kterých se něco změnilo. Součty + rozpad by_index."""
+    from . import sync
+    out: dict = {"add": 0, "update": 0, "delete": 0, "errors": [], "by_index": {}}
+    for name in names:
+        _progress["source"], _progress["current"] = name, f"synchronizace indexu {name}"
+        try:
+            r = sync.sync(index=name)
+            counts = {k: len(r.get(k) or []) for k in ("add", "update", "delete", "adopt", "skipped")}
+            out["by_index"][name] = counts
+            for k in ("add", "update", "delete"):
+                out[k] += counts[k]
+            out["errors"] += [{**e, "index": name} for e in r.get("errors", [])]
+        except Exception as e:
+            log.exception("sharepoint → sync %s", name)
+            out["by_index"][name] = {"error": str(e)[:500]}
+            out["errors"].append({"index": name, "file": "", "error": str(e)[:500]})
+    out["errors"] = out["errors"][:50]
+    return out
 
 
 def start_background(dry_run: bool = False, only: list[str] | None = None, then_sync: bool = False) -> None:
@@ -566,7 +676,8 @@ def test_connection() -> list[dict]:
     """Pro každý zdroj: najde lokalitu, knihovnu a složky (nic nekopíruje)."""
     out = []
     for src in load_config()["sources"]:
-        r = {"name": src["name"], "site": src["site"], "enabled": src["enabled"], "ok": False, "folders": []}
+        r = {"name": src["name"], "site": src["site"], "enabled": src["enabled"], "ok": False, "folders": [],
+             "container": src["container"], "index": src["index"], **_target_exists(src)}
         try:
             site = resolve_site(src["site"])
             r["site_title"] = site.get("displayName")

@@ -39,6 +39,7 @@ STAT_FIELDS = ("id", "userId", "convId", "turn", "ts", "question", "mode", "sett
 _WHERE = r"(úryv\w*|dokument\w*|podklad\w*|zdroj\w*|předpis\w*|text\w*)"
 NO_ANSWER = re.compile(
     r"\bnevím\b"
+    r"|\bnemohu\b(\s+\S+){0,4}\s+odpovědět"
     r"|\bnemám\b(\s+\S+){0,3}\s+(informac|údaj|podklad)"
     r"|\b(nenašel|nenašla|nenašli|nenalezl\w*|nedohledal\w*)\b"
     r"|\bnelze\b(\s+\S+){0,4}\s+(najít|dohledat|zjistit|určit|odpovědět|říct)"
